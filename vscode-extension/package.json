@@ -1,0 +1,51 @@
+{
+  "name": "fund-nav-estimator",
+  "displayName": "Fund NAV Estimator",
+  "description": "A股基金实时净值估算 - 状态栏显示",
+  "version": "0.1.0",
+  "publisher": "lxiang",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./out/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "Fund NAV Estimator",
+      "properties": {
+        "fundNav.apiBaseUrl": {
+          "type": "string",
+          "default": "http://localhost:8000",
+          "description": "后端 API 地址"
+        },
+        "fundNav.trackedFunds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "状态栏显示的基金代码列表，如 [\"110011\", \"000001\"]"
+        },
+        "fundNav.refreshIntervalSeconds": {
+          "type": "number",
+          "default": 30,
+          "description": "刷新间隔（秒）"
+        },
+        "fundNav.dashboardUrl": {
+          "type": "string",
+          "default": "http://localhost:5173",
+          "description": "Web 看板地址（点击状态栏打开）"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.85.0",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.3.0"
+  }
+}
