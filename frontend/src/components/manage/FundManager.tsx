@@ -10,7 +10,12 @@ import {
   message,
 } from "antd";
 import { PlusOutlined, DeleteOutlined, SearchOutlined } from "@ant-design/icons";
-import { useFunds, useAddFund, useRemoveFund, useSearchFunds } from "../../hooks/useFunds";
+import {
+  useFunds,
+  useAddFund,
+  useRemoveFund,
+  useSearchFunds,
+} from "../../hooks/useFunds";
 
 export default function FundManager() {
   const [searchText, setSearchText] = useState("");
@@ -40,7 +45,7 @@ export default function FundManager() {
   };
 
   return (
-    <Space direction="vertical" size={16} style={{ width: "100%", maxWidth: 800 }}>
+    <Space direction="vertical" size={16} style={{ width: "100%" }}>
       <Card title="搜索添加基金">
         <Input
           prefix={<SearchOutlined />}
@@ -109,7 +114,11 @@ export default function FundManager() {
                 title={`${item.code} ${item.name}`}
                 description={
                   item.estimated_nav !== null
-                    ? `估值: ${item.estimated_nav.toFixed(4)}`
+                    ? `估值: ${item.estimated_nav.toFixed(4)}${
+                        item.estimated_change_pct !== null
+                          ? ` (${item.estimated_change_pct >= 0 ? "+" : ""}${item.estimated_change_pct.toFixed(2)}%)`
+                          : ""
+                      }`
                     : "暂无估值"
                 }
               />

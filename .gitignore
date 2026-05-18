@@ -13,6 +13,9 @@ venv/
 .env.local
 node_modules/
 frontend/dist/
+frontend/*.tsbuildinfo
+backend/static/
+deploy.zip
 vscode-extension/out/
 *.vsix
 .DS_Store

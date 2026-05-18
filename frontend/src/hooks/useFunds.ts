@@ -1,10 +1,19 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { getFunds, addFund, removeFund, searchFunds } from "../api/funds";
+import { getFunds, getFund, addFund, removeFund, searchFunds } from "../api/funds";
 
 export function useFunds() {
   return useQuery({
     queryKey: ["funds"],
     queryFn: getFunds,
+    refetchInterval: 30000,
+  });
+}
+
+export function useFund(code: string | undefined) {
+  return useQuery({
+    queryKey: ["fund", code],
+    queryFn: () => getFund(code!),
+    enabled: !!code,
     refetchInterval: 30000,
   });
 }
@@ -21,7 +30,10 @@ export function useRemoveFund() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (code: string) => removeFund(code),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["funds"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["funds"] });
+      qc.invalidateQueries({ queryKey: ["portfolio"] });
+    },
   });
 }
 
