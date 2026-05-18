@@ -69,6 +69,13 @@ async def _init_fund_data(code: str):
                     await db.commit()
                 estimation_engine.register_index_fund(code, index_info.secid, index_info.name)
                 logger.info("Fund %s tracks index %s (secid=%s)", code, index_info.name, index_info.secid)
+            else:
+                # Active fund: try to detect an industry index from name
+                fund = await db.get(Fund, code)
+                if fund:
+                    if fund.fund_type:
+                        estimation_engine.register_fund_type(code, fund.fund_type)
+                    estimation_engine.auto_detect_industry(code, fund.name)
 
             await holdings_service.refresh_holdings(code, db)
             await nav_service.fetch_and_store_daily_nav([code], db)
@@ -139,6 +146,8 @@ async def remove_fund(code: str, db: AsyncSession = Depends(get_db)):
     holdings_service.holdings_quarter.pop(code, None)
     estimation_engine._estimations.pop(code, None)
     estimation_engine.unregister_index_fund(code)
+    estimation_engine._fund_types.pop(code, None)
+    estimation_engine._industry_indices.pop(code, None)
     nav_service._latest_nav.pop(code, None)
     return {"ok": True}
 

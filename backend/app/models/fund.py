@@ -62,3 +62,14 @@ class EstimationSnapshot(Base):
     estimated_nav: Mapped[float] = mapped_column(Float, nullable=False)
     estimated_change_pct: Mapped[float] = mapped_column(Float, nullable=False)
     base_nav: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class UserPosition(Base):
+    __tablename__ = "user_positions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    fund_code: Mapped[str] = mapped_column(String(10), nullable=False, unique=True)
+    shares: Mapped[float] = mapped_column(Float, nullable=False)
+    avg_cost: Mapped[float] = mapped_column(Float, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)

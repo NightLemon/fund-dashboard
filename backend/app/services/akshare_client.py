@@ -186,52 +186,65 @@ class AkshareClient:
 
     @_retry()
     def fetch_stock_prices_batch(self, stock_codes: set[str]) -> dict[str, StockPrice]:
-        """Fetch prices for specific stocks using Eastmoney batch API (fast, <1s)."""
+        """Fetch prices for specific stocks using Sina batch API (fast, <1s)."""
         if not stock_codes:
             return {}
         try:
-            # Eastmoney secids format: "market.code"
-            # SH (60xxxx/68xxxx/9xxxxx) -> market 1
-            # SZ (00xxxx/30xxxx) -> market 0
-            # HK (0xxxx, 5 digits or less) -> market 116
-            secids = []
+            # Sina format: sh600519 (60xxxx/68xxxx/9xxxxx), sz000001 (00xxxx/30xxxx)
+            # HK stocks (5 digits or less) not supported by sina the same way - skip them
+            sina_codes = []
             for code in stock_codes:
                 if len(code) <= 5:
-                    # Hong Kong stock (e.g. 00700, 09988)
-                    secids.append(f"116.{code}")
-                elif code.startswith("6") or code.startswith("9"):
-                    secids.append(f"1.{code}")
+                    continue  # Skip HK stocks for now
+                if code.startswith("6") or code.startswith("9"):
+                    sina_codes.append(f"sh{code}")
                 else:
-                    secids.append(f"0.{code}")
+                    sina_codes.append(f"sz{code}")
 
             result = {}
-            # Batch in groups of 50 to avoid URL length issues
-            for i in range(0, len(secids), 50):
-                batch = secids[i:i+50]
+            # Batch in groups of 80 to keep URL length reasonable
+            for i in range(0, len(sina_codes), 80):
+                batch = sina_codes[i:i+80]
+                # Don't use params= because requests will URL-encode the comma,
+                # which Sina rejects. Build the URL manually.
+                url = "https://hq.sinajs.cn/?list=" + ",".join(batch)
                 resp = _requests.get(
-                    "https://push2.eastmoney.com/api/qt/ulist.np/get",
-                    params={
-                        "fltt": "2",
-                        "fields": "f2,f3,f12,f14,f18",
-                        "secids": ",".join(batch),
-                    },
+                    url,
                     timeout=10,
+                    headers={"Referer": "https://finance.sina.com.cn/"},
                 )
-                data = resp.json()
-                if data.get("data") and data["data"].get("diff"):
-                    for item in data["data"]["diff"]:
-                        code = str(item["f12"])
-                        price = item.get("f2")
-                        prev_close = item.get("f18")
-                        if price is None or prev_close is None or price == "-" or prev_close == "-":
-                            continue
-                        result[code] = StockPrice(
-                            code=code,
-                            name=str(item.get("f14", "")),
-                            price=float(price),
-                            prev_close=float(prev_close),
-                            change_pct=float(item.get("f3", 0)),
-                        )
+                resp.encoding = "gbk"
+                for line in resp.text.splitlines():
+                    # Format: var hq_str_sh600519="名称,今开,昨收,最新价,最高,最低,..."
+                    if "=" not in line or '"' not in line:
+                        continue
+                    var_name, _, payload = line.partition("=")
+                    sina_code = var_name.replace("var hq_str_", "").strip()
+                    # Strip wrapping quotes and trailing ;
+                    payload = payload.strip().rstrip(";").strip('"')
+                    parts = payload.split(",")
+                    if len(parts) < 4 or not parts[0]:
+                        continue
+                    # sh/sz prefix → original code
+                    code = sina_code[2:]
+                    try:
+                        prev_close = float(parts[2])
+                        price = float(parts[3])
+                    except (ValueError, IndexError):
+                        continue
+                    if prev_close <= 0:
+                        continue
+                    # If market hasn't opened yet, price may be 0 - use prev_close
+                    if price <= 0:
+                        price = prev_close
+                    change_pct = (price - prev_close) / prev_close * 100
+                    result[code] = StockPrice(
+                        code=code,
+                        name=parts[0],
+                        price=price,
+                        prev_close=prev_close,
+                        change_pct=change_pct,
+                    )
             return result
         except _RETRYABLE:
             raise
@@ -309,43 +322,118 @@ class AkshareClient:
 
     @_retry()
     def fetch_index_prices(self, secids: list[str]) -> dict[str, IndexPrice]:
-        """Fetch real-time index prices using Eastmoney batch API."""
+        """Fetch real-time index prices using Sina API, with Tencent fallback."""
         if not secids:
             return {}
         try:
+            # Convert "1.000300" -> "s_sh000300", "0.399006" -> "s_sz399006"
+            sina_to_secid = {}
+            sina_codes = []
+            for s in secids:
+                if "." not in s:
+                    continue
+                market, code = s.split(".", 1)
+                prefix = "s_sh" if market == "1" else "s_sz"
+                sina_code = f"{prefix}{code}"
+                sina_to_secid[sina_code] = s
+                sina_codes.append(sina_code)
+
             resp = _requests.get(
-                "https://push2.eastmoney.com/api/qt/ulist.np/get",
-                params={
-                    "fltt": "2",
-                    "fields": "f2,f3,f12,f14",
-                    "secids": ",".join(secids),
-                },
+                "https://hq.sinajs.cn/?list=" + ",".join(sina_codes),
                 timeout=10,
+                headers={"Referer": "https://finance.sina.com.cn/"},
             )
-            data = resp.json()
+            resp.encoding = "gbk"
             result = {}
-            if data.get("data") and data["data"].get("diff"):
-                for item in data["data"]["diff"]:
-                    code = str(item["f12"])
-                    change_pct = item.get("f3")
-                    if change_pct is None or change_pct == "-":
-                        continue
-                    # Find the matching secid
-                    matching_secid = next(
-                        (s for s in secids if s.endswith(f".{code}")),
-                        None,
-                    )
-                    if matching_secid:
-                        result[matching_secid] = IndexPrice(
-                            secid=matching_secid,
-                            name=str(item.get("f14", "")),
-                            change_pct=float(change_pct),
-                        )
+            for line in resp.text.splitlines():
+                # Format: var hq_str_s_sh000300="沪深300,4936.52,-15.32,-0.31,1828773,54426851";
+                if "=" not in line or '"' not in line:
+                    continue
+                var_name, _, payload = line.partition("=")
+                sina_code = var_name.replace("var hq_str_", "").strip()
+                payload = payload.strip().rstrip(";").strip('"')
+                parts = payload.split(",")
+                if len(parts) < 4 or not parts[0]:
+                    continue
+                secid = sina_to_secid.get(sina_code)
+                if not secid:
+                    continue
+                try:
+                    point = float(parts[1]) if parts[1] else 0
+                    change_pct = float(parts[3])
+                except (ValueError, IndexError):
+                    continue
+                # Sina sometimes returns "name,0,0,0" for indices it knows but has no data for.
+                # In that case skip — we'll try Tencent below.
+                if point == 0 and change_pct == 0:
+                    continue
+                result[secid] = IndexPrice(
+                    secid=secid,
+                    name=parts[0],
+                    change_pct=change_pct,
+                )
+
+            # Fallback to Tencent for any secid we didn't get
+            missing = [s for s in secids if s not in result]
+            if missing:
+                tencent_result = self._fetch_index_prices_tencent(missing)
+                result.update(tencent_result)
             return result
         except _RETRYABLE:
             raise
         except Exception as e:
             logger.error("Failed to fetch index prices: %s", e)
+            return {}
+
+    def _fetch_index_prices_tencent(self, secids: list[str]) -> dict[str, IndexPrice]:
+        """Tencent finance API fallback for indices not available on Sina."""
+        try:
+            # Format: 1.000300 -> s_sh000300, 0.399006 -> s_sz399006
+            tencent_to_secid = {}
+            tencent_codes = []
+            for s in secids:
+                if "." not in s:
+                    continue
+                market, code = s.split(".", 1)
+                prefix = "s_sh" if market == "1" else "s_sz"
+                tcode = f"{prefix}{code}"
+                tencent_to_secid[tcode] = s
+                tencent_codes.append(tcode)
+
+            resp = _requests.get(
+                "https://qt.gtimg.cn/q=" + ",".join(tencent_codes),
+                timeout=10,
+                headers={"Referer": "https://finance.qq.com/"},
+            )
+            resp.encoding = "gbk"
+            result = {}
+            for line in resp.text.splitlines():
+                # Format: v_s_sh000922="1~中证红利~000922~5654.20~-26.17~-0.46~50840733~5789729~~160913.81~ZS~";
+                if "=" not in line or '"' not in line:
+                    continue
+                var_name, _, payload = line.partition("=")
+                tcode = var_name.replace("v_", "").strip()
+                payload = payload.strip().rstrip(";").strip('"')
+                if not payload or "pv_none_match" in tcode:
+                    continue
+                parts = payload.split("~")
+                if len(parts) < 6:
+                    continue
+                secid = tencent_to_secid.get(tcode)
+                if not secid:
+                    continue
+                try:
+                    change_pct = float(parts[5])
+                except (ValueError, IndexError):
+                    continue
+                result[secid] = IndexPrice(
+                    secid=secid,
+                    name=parts[1],
+                    change_pct=change_pct,
+                )
+            return result
+        except Exception as e:
+            logger.error("Tencent index fallback failed: %s", e)
             return {}
 
     @_retry()

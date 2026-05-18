@@ -79,3 +79,37 @@ class SystemStatus(BaseModel):
     tracked_fund_count: int
     last_price_refresh: datetime | None = None
     unique_stocks_count: int
+
+
+# ---- Portfolio / Position schemas ----
+
+class PositionCreate(BaseModel):
+    fund_code: str = Field(pattern=r"^\d{6}$")
+    shares: float = Field(gt=0)
+    avg_cost: float = Field(gt=0)
+
+
+class PositionUpdate(BaseModel):
+    shares: float | None = Field(default=None, gt=0)
+    avg_cost: float | None = Field(default=None, gt=0)
+
+
+class PositionInfo(BaseModel):
+    id: int
+    fund_code: str
+    fund_name: str
+    shares: float
+    avg_cost: float
+    cost_value: float
+    current_nav: float | None = None
+    current_value: float | None = None
+    profit_loss: float | None = None
+    profit_loss_pct: float | None = None
+
+
+class PortfolioSummary(BaseModel):
+    positions: list[PositionInfo]
+    total_cost: float
+    total_value: float | None = None
+    total_profit_loss: float | None = None
+    total_profit_loss_pct: float | None = None
