@@ -11,6 +11,11 @@
 
 let counter = 0;
 
+// Serialize requests that share a fixed global callback name (e.g. fundgz's
+// `jsonpgz`): if two scripts both write window.jsonpgz, the second clobbers
+// the first and one response never lands at the right handler.
+const globalLocks = new Map<string, Promise<unknown>>();
+
 interface JsonpOptions {
   url: string;
   callbackParam?: string;
@@ -19,6 +24,20 @@ interface JsonpOptions {
 }
 
 export function jsonp<T = unknown>(opts: JsonpOptions): Promise<T> {
+  if (opts.globalName) {
+    const name = opts.globalName;
+    const prev = globalLocks.get(name) ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(() => runJsonp<T>(opts));
+    globalLocks.set(
+      name,
+      next.catch(() => undefined)
+    );
+    return next;
+  }
+  return runJsonp<T>(opts);
+}
+
+function runJsonp<T>(opts: JsonpOptions): Promise<T> {
   return new Promise((resolve, reject) => {
     const id = `__jsonp_cb_${Date.now()}_${counter++}`;
     const w = window as unknown as Record<string, unknown>;
