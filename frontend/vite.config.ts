@@ -1,10 +1,10 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 
-// GitHub Pages serves at /<repo-name>/. Override with VITE_BASE if needed.
-const base = process.env.VITE_BASE ?? "/fund-dashboard/";
-
-export default defineConfig({
-  plugins: [react()],
-  base,
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), "VITE_");
+  // Build-time setting: Pages by default; VITE_BASE remains a legacy alias.
+  const configured = (env.VITE_BASE_PATH ?? env.VITE_BASE ?? "/fund-dashboard/").trim();
+  const base = `/${configured.replace(/^\/+|\/+$/g, "")}/`.replace(/\/+/g, "/");
+  return { plugins: [react()], base };
 });

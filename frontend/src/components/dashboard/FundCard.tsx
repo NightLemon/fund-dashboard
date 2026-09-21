@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { Card, Tag, Typography } from "antd";
 import type { FundView, PositionView } from "../../api/types";
+import FundDataNotice from "../common/FundDataNotice";
 
 const { Text, Title } = Typography;
 
@@ -11,9 +12,11 @@ interface Props {
 
 export default function FundCard({ fund, position }: Props) {
   const navigate = useNavigate();
-  const isUp =
-    fund.estimated_change_pct !== null && fund.estimated_change_pct >= 0;
-  const color = isUp ? "#cf1322" : "#3f8600";
+  const isEstimated = !fund.is_degraded && fund.estimated_nav !== null;
+  const nav = isEstimated ? fund.estimated_nav : fund.base_nav;
+  const change = isEstimated ? fund.estimated_change_pct : fund.published_change_pct;
+  const isUp = change !== null && change >= 0;
+  const color = change === null ? undefined : isUp ? "#cf1322" : "#3f8600";
   const sign = isUp ? "+" : "";
 
   return (
@@ -37,26 +40,25 @@ export default function FundCard({ fund, position }: Props) {
         )}
       </div>
 
-      {fund.estimated_nav !== null ? (
+      {nav !== null ? (
         <>
+          <Text type="secondary">{isEstimated ? "估算净值" : "已公布净值"}</Text>
           <Title level={3} style={{ margin: "8px 0 4px", color }}>
-            {fund.estimated_nav.toFixed(4)}
+            {nav.toFixed(4)}
           </Title>
           <Text style={{ color, fontSize: 16, fontWeight: 500 }}>
-            {sign}
-            {fund.estimated_change_pct?.toFixed(2)}%
+            {isEstimated ? "估算涨跌：" : "公布日涨跌："}
+            {change !== null ? `${sign}${change.toFixed(2)}%` : "--"}
           </Text>
           <div style={{ marginTop: 8 }}>
             <Text type="secondary" style={{ fontSize: 12, display: "block" }}>
-              基准净值: {fund.base_nav?.toFixed(4) ?? "--"}
-              {fund.base_nav_date && (
-                <span style={{ marginLeft: 8 }}>({fund.base_nav_date})</span>
-              )}
+              {isEstimated ? `已公布净值：${fund.base_nav?.toFixed(4) ?? "--"}；日期：` : "净值日期："}
+              {fund.base_nav_date ?? "--"}
             </Text>
           </div>
-          {fund.updated_at && (
+          {isEstimated && fund.updated_at && (
             <Text type="secondary" style={{ fontSize: 11, display: "block" }}>
-              {fund.updated_at} 更新
+              {fund.updated_at} 估值时间
             </Text>
           )}
           {position && position.profit_loss !== null && (
@@ -86,12 +88,16 @@ export default function FundCard({ fund, position }: Props) {
               <Text type="secondary" style={{ marginLeft: 8, fontSize: 11 }}>
                 {position.shares.toFixed(0)}份
               </Text>
+              <Text type="secondary" style={{ display: "block", fontSize: 11 }}>
+                持仓盈亏按{position.is_estimated ? "估算净值" : "已公布净值"}计算（{position.nav_date ?? "--"}）
+              </Text>
             </div>
           )}
         </>
       ) : (
-        <Text type="secondary">暂无估值数据</Text>
+        <Text type="secondary">暂无有效净值</Text>
       )}
+      <FundDataNotice fund={fund} compact />
     </Card>
   );
 }

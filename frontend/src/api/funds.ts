@@ -1,7 +1,4 @@
-/**
- * Pure-frontend API: tracked-fund list lives in localStorage,
- * live estimations come from Eastmoney JSONP.
- */
+/** Tracked funds stay in localStorage; published NAV never becomes an estimate. */
 import {
   getTrackedFunds,
   addTrackedFund,
@@ -9,61 +6,124 @@ import {
 } from "../storage/localStorage";
 import {
   fetchFundEstimation,
-  fetchFundEstimations,
+  fetchPublishedNav,
+  fetchTrackingIndexEstimation,
   searchFundsRemote,
 } from "./eastmoney";
+import { chinaToday, errorMessage, requireFundCode } from "./validation";
 import type { FundView, FundSearchResult } from "./types";
 
-function parseNum(s: string | undefined): number | null {
-  if (s === undefined || s === null || s === "") return null;
-  const n = Number(s);
-  return Number.isFinite(n) ? n : null;
+type Quote = Omit<FundView, "code" | "name" | "fund_type">;
+const inFlight = new Map<string, Promise<Quote>>();
+const cache = new Map<string, { value: Quote; expires: number }>();
+
+async function loadQuote(
+  code: string,
+  fundName?: string | null,
+  fundType?: string | null
+): Promise<Quote> {
+  let estimationError: unknown;
+  try {
+    const est = await fetchFundEstimation(code);
+    return {
+      base_nav: est.published_nav,
+      base_nav_date: est.published_date,
+      published_change_pct: null,
+      estimated_nav: est.nav,
+      estimated_change_pct: est.change_pct,
+      updated_at: est.time,
+      data_source: "fundgz",
+      is_degraded: false,
+      data_message: null,
+    };
+  } catch (error) {
+    estimationError = error;
+  }
+  const unavailableEstimate = {
+    estimated_nav: null,
+    estimated_change_pct: null,
+    updated_at: null,
+    is_degraded: true,
+  };
+  try {
+    const published = await fetchPublishedNav(code);
+    try {
+      const model = await fetchTrackingIndexEstimation(code, published, fundName, fundType);
+      return {
+        base_nav: published.nav,
+        base_nav_date: published.date,
+        published_change_pct: published.change_pct,
+        estimated_nav: model.nav,
+        estimated_change_pct: model.change_pct,
+        updated_at: model.time,
+        data_source: "tracking-index",
+        is_degraded: false,
+        data_message: `模型估值：${model.index_name}（${model.index_code}）当日涨跌 ${model.index_change_pct.toFixed(2)}%，` +
+          `按基准权重 ${model.exposure_pct.toFixed(2)}% 作用于 ${published.date} 已公布净值。` +
+          `该结果不是基金公司公布净值，仅供参考${model.metadata_source === "fund-name" ? "；跟踪标的由基金名称识别" : ""}。`,
+      };
+    } catch (modelError) {
+      return {
+        ...unavailableEstimate,
+        base_nav: published.nav,
+        base_nav_date: published.date,
+        published_change_pct: published.change_pct,
+        data_source: published.source,
+        data_message: `实时估值不可用：${errorMessage(estimationError)}。` +
+          `跟踪指数模型不可用：${errorMessage(modelError)}。当前显示基金已公布净值，非实时估值。`,
+      };
+    }
+  } catch (error) {
+    return {
+      ...unavailableEstimate,
+      base_nav: null,
+      base_nav_date: null,
+      published_change_pct: null,
+      data_source: "unavailable",
+      data_message: `实时估值不可用：${errorMessage(estimationError)}；${errorMessage(error)}`,
+    };
+  }
+}
+
+function getQuote(code: string, fundName?: string | null, fundType?: string | null): Promise<Quote> {
+  const cached = cache.get(code);
+  if (cached && Date.now() < cached.expires &&
+      (cached.value.estimated_nav === null || cached.value.updated_at?.slice(0, 10) === chinaToday())) {
+    return Promise.resolve(cached.value);
+  }
+  const existing = inFlight.get(code);
+  if (existing) return existing;
+  const request = loadQuote(code, fundName, fundType).then((value) => {
+    cache.set(code, { value, expires: Date.now() + 15_000 });
+    return value;
+  }).finally(() => { inFlight.delete(code); });
+  inFlight.set(code, request);
+  return request;
 }
 
 export async function getFunds(): Promise<FundView[]> {
-  const tracked = getTrackedFunds();
-  if (tracked.length === 0) return [];
-  const estimations = await fetchFundEstimations(tracked.map((t) => t.code));
-  return tracked.map((t) => {
-    const est = estimations[t.code];
-    return {
-      code: t.code,
-      name: t.name || est?.name || t.code,
-      fund_type: t.fund_type,
-      base_nav: parseNum(est?.dwjz),
-      base_nav_date: est?.jzrq ?? null,
-      estimated_nav: parseNum(est?.gsz),
-      estimated_change_pct: parseNum(est?.gszzl),
-      updated_at: est?.gztime ?? null,
-    };
-  });
+  return Promise.all(getTrackedFunds().map(async (fund) => ({
+    ...fund,
+    ...await getQuote(fund.code, fund.name, fund.fund_type),
+  })));
 }
 
 export async function getFund(code: string): Promise<FundView | null> {
-  const tracked = getTrackedFunds().find((t) => t.code === code);
-  const est = await fetchFundEstimation(code);
-  if (!tracked && !est) return null;
-  return {
-    code,
-    name: tracked?.name || est?.name || code,
-    fund_type: tracked?.fund_type ?? null,
-    base_nav: parseNum(est?.dwjz),
-    base_nav_date: est?.jzrq ?? null,
-    estimated_nav: parseNum(est?.gsz),
-    estimated_change_pct: parseNum(est?.gszzl),
-    updated_at: est?.gztime ?? null,
-  };
+  requireFundCode(code);
+  let fund = getTrackedFunds().find((item) => item.code === code);
+  if (!fund) {
+    const hit = (await searchFundsRemote(code)).find((item) => item.code === code);
+    if (!hit) return null;
+    fund = { code: hit.code, name: hit.name, fund_type: hit.fund_type };
+  }
+  return { ...fund, ...await getQuote(code, fund.name, fund.fund_type) };
 }
 
 export async function addFund(code: string): Promise<void> {
-  // Look up name via search; fall back to code-only entry.
-  const results = await searchFundsRemote(code);
-  const hit = results.find((r) => r.code === code) ?? results[0];
-  addTrackedFund({
-    code,
-    name: hit?.name ?? code,
-    fund_type: hit?.fund_type ?? null,
-  });
+  requireFundCode(code);
+  const hit = (await searchFundsRemote(code)).find((item) => item.code === code);
+  if (!hit) throw new Error(`未找到代码为 ${code} 的基金，未添加`);
+  addTrackedFund({ code, name: hit.name, fund_type: hit.fund_type });
 }
 
 export async function removeFund(code: string): Promise<void> {

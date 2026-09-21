@@ -1,13 +1,14 @@
-import { Row, Col, Empty, Spin } from "antd";
+import { Row, Col, Empty, Spin, Alert } from "antd";
 import FundCard from "./FundCard";
 import { useFunds } from "../../hooks/useFunds";
 import { usePortfolio } from "../../hooks/usePortfolio";
 
 export default function Dashboard() {
-  const { data: funds, isLoading } = useFunds();
+  const { data: funds, isLoading, error } = useFunds();
   const { data: portfolio } = usePortfolio();
 
   if (isLoading) return <Spin size="large" style={{ display: "block", margin: "100px auto" }} />;
+  if (error) return <Alert type="error" showIcon message="基金列表加载失败" description={error.message} />;
   if (!funds || funds.length === 0) return <Empty description="暂无追踪基金，请前往管理页面添加" />;
 
   const positionMap = new Map(

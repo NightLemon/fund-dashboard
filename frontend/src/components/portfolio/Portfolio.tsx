@@ -17,13 +17,15 @@ import {
   message,
   Space,
   Grid,
+  Alert,
 } from "antd";
 import {
   PlusOutlined,
   EditOutlined,
   DeleteOutlined,
 } from "@ant-design/icons";
-import type { PositionView } from "../../api/types";
+import { DATA_SOURCE_LABELS, type PositionView } from "../../api/types";
+import { errorMessage } from "../../api/validation";
 import {
   usePortfolio,
   useAddPosition,
@@ -49,8 +51,8 @@ export default function Portfolio() {
   const screens = useBreakpoint();
   const isMobile = !screens.md;
 
-  const { data: portfolio, isLoading } = usePortfolio();
-  const { data: funds } = useFunds();
+  const { data: portfolio, isLoading, error } = usePortfolio();
+  const { data: funds, error: fundsError, isFetching } = useFunds();
   const addMut = useAddPosition();
   const updateMut = useUpdatePosition();
   const removeMut = useRemovePosition();
@@ -75,8 +77,8 @@ export default function Portfolio() {
       message.success("持仓已添加");
       setAddOpen(false);
       addForm.resetFields();
-    } catch {
-      message.error("添加失败");
+    } catch (error) {
+      message.error(errorMessage(error));
     }
   };
 
@@ -89,8 +91,8 @@ export default function Portfolio() {
       });
       message.success("持仓已更新");
       setEditRecord(null);
-    } catch {
-      message.error("更新失败");
+    } catch (error) {
+      message.error(errorMessage(error));
     }
   };
 
@@ -98,8 +100,8 @@ export default function Portfolio() {
     try {
       await removeMut.mutateAsync(code);
       message.success("持仓已删除");
-    } catch {
-      message.error("删除失败");
+    } catch (error) {
+      message.error(errorMessage(error));
     }
   };
 
@@ -110,6 +112,22 @@ export default function Portfolio() {
 
   const summary = portfolio;
   const positions = summary?.positions ?? [];
+
+  if (error) return <Alert type="error" showIcon message="持仓加载失败" description={error.message} />;
+
+  const renderNav = (p: PositionView) => (
+    <div>
+      {p.current_nav !== null ? p.current_nav.toFixed(4) : "--"}
+      <Text type="secondary" style={{ display: "block", fontSize: 11 }}>
+        {p.current_nav === null ? "净值不可用" : p.is_estimated ? "估算净值" : "已公布净值"}
+        {p.nav_date && ` · ${p.nav_date}`}
+      </Text>
+      <Text type="secondary" style={{ display: "block", fontSize: 11 }}>
+        {DATA_SOURCE_LABELS[p.nav_source]}
+      </Text>
+      {p.current_nav === null && <Text type="warning" style={{ fontSize: 11 }}>{p.data_message}</Text>}
+    </div>
+  );
 
   const columns = [
     { title: "基金代码", dataIndex: "fund_code", key: "fund_code", width: 90 },
@@ -136,14 +154,14 @@ export default function Portfolio() {
       render: (v: number) => v.toFixed(2),
     },
     {
-      title: "估值",
+      title: "计价净值 / 日期",
       dataIndex: "current_nav",
       key: "current_nav",
       align: "right" as const,
-      render: (v: number | null) => (v !== null ? v.toFixed(4) : "--"),
+      render: (_: number | null, p: PositionView) => renderNav(p),
     },
     {
-      title: "市值",
+      title: "参考市值",
       dataIndex: "current_value",
       key: "current_value",
       align: "right" as const,
@@ -241,6 +259,10 @@ export default function Portfolio() {
             </Space>
           </div>
           <Row gutter={[8, 8]} style={{ marginTop: 8 }}>
+            <Col span={24}>
+              <Text type="secondary" style={{ fontSize: 12 }}>计价净值 / 日期</Text>
+              {renderNav(p)}
+            </Col>
             <Col span={12}>
               <Text type="secondary" style={{ fontSize: 12 }}>份额</Text>
               <div>{p.shares.toFixed(2)}</div>
@@ -250,7 +272,7 @@ export default function Portfolio() {
               <div>{p.avg_cost.toFixed(4)}</div>
             </Col>
             <Col span={12}>
-              <Text type="secondary" style={{ fontSize: 12 }}>市值</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>参考市值</Text>
               <div>{p.current_value !== null ? p.current_value.toFixed(2) : "--"}</div>
             </Col>
             <Col span={12}>
@@ -285,12 +307,23 @@ export default function Portfolio() {
 
   return (
     <div>
+      {fundsError && <Alert style={{ marginBottom: 12 }} type="error" showIcon message="净值加载失败"
+        description={fundsError.message} />}
+      {isFetching && <Text type="secondary" style={{ display: "block", marginBottom: 8 }}>正在更新净值…</Text>}
+      {!!summary?.missing_nav_codes.length && (
+        <Alert style={{ marginBottom: 12 }} type="warning" showIcon message="持仓净值不完整"
+          description={`以下基金缺少有效净值：${summary.missing_nav_codes.join("、")}。总市值、总盈亏及总收益率暂不计算，避免将部分市值与全部成本比较。`} />
+      )}
+      {summary?.uses_published_nav && (
+        <Alert style={{ marginBottom: 12 }} type="info" showIcon message="部分或全部持仓按基金已公布净值计算，非实时市值"
+          description="各基金净值日期可能不同，请以明细中的日期及来源为准；已公布日涨跌不是实时涨跌。" />
+      )}
       <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
         <Col xs={12} sm={12} md={6}>
           <Card size={isMobile ? "small" : "default"}>
             <Statistic
-              title="总市值"
-              value={summary?.total_value ?? undefined}
+              title="总参考市值"
+              value={summary?.total_value ?? "--"}
               precision={2}
               suffix="元"
               valueStyle={{
@@ -301,14 +334,14 @@ export default function Portfolio() {
         </Col>
         <Col xs={12} sm={12} md={6}>
           <Card size={isMobile ? "small" : "default"}>
-            <Statistic title="总成本" value={summary?.total_cost} precision={2} suffix="元" />
+            <Statistic title="总成本" value={summary?.total_cost ?? "--"} precision={2} suffix="元" />
           </Card>
         </Col>
         <Col xs={12} sm={12} md={6}>
           <Card size={isMobile ? "small" : "default"}>
             <Statistic
               title="总浮盈/亏"
-              value={summary?.total_profit_loss ?? undefined}
+              value={summary?.total_profit_loss ?? "--"}
               precision={2}
               prefix={plSign(summary?.total_profit_loss ?? null)}
               suffix="元"
@@ -322,7 +355,7 @@ export default function Portfolio() {
           <Card size={isMobile ? "small" : "default"}>
             <Statistic
               title="总收益率"
-              value={summary?.total_profit_loss_pct ?? undefined}
+              value={summary?.total_profit_loss_pct ?? "--"}
               precision={2}
               prefix={plSign(summary?.total_profit_loss_pct ?? null)}
               suffix="%"

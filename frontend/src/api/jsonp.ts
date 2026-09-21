@@ -1,20 +1,11 @@
-/**
- * Lightweight JSONP loader for CORS-blocked endpoints (Eastmoney APIs).
- * Injects a <script> tag, waits for the callback, and resolves with the value.
- *
- * Two modes supported:
- *  1. Custom callback param: server wraps response in `<callbackName>(...)`.
- *     Pass `callbackParam` to insert the generated name into the URL.
- *  2. Fixed callback name: the script defines a known global (e.g. `jsonpgz`
- *     for fundgz). Pass `globalName` so we intercept that global once.
- */
-
+/** JSONP callbacks are scoped to the executing script, never to arrival order. */
 let counter = 0;
-
-// Serialize requests that share a fixed global callback name (e.g. fundgz's
-// `jsonpgz`): if two scripts both write window.jsonpgz, the second clobbers
-// the first and one response never lands at the right handler.
-const globalLocks = new Map<string, Promise<unknown>>();
+type Handler = (data: unknown) => void;
+interface FixedCallback {
+  handlers: WeakMap<HTMLScriptElement, Handler>;
+  dispatch: Handler;
+}
+const fixedCallbacks = new Map<string, FixedCallback>();
 
 interface JsonpOptions {
   url: string;
@@ -24,60 +15,71 @@ interface JsonpOptions {
 }
 
 export function jsonp<T = unknown>(opts: JsonpOptions): Promise<T> {
-  if (opts.globalName) {
-    const name = opts.globalName;
-    const prev = globalLocks.get(name) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(() => runJsonp<T>(opts));
-    globalLocks.set(
-      name,
-      next.catch(() => undefined)
-    );
-    return next;
-  }
-  return runJsonp<T>(opts);
-}
-
-function runJsonp<T>(opts: JsonpOptions): Promise<T> {
   return new Promise((resolve, reject) => {
+    if (Boolean(opts.callbackParam) === Boolean(opts.globalName)) {
+      reject(new Error("JSONP 必须指定且只能指定一种回调方式"));
+      return;
+    }
     const id = `__jsonp_cb_${Date.now()}_${counter++}`;
     const w = window as unknown as Record<string, unknown>;
     const script = document.createElement("script");
-    let timer: number;
+    script.async = true;
+    let timer: number | undefined;
+    let settled = false;
+    let fixed: FixedCallback | undefined;
 
     const cleanup = () => {
-      delete w[id];
-      if (opts.globalName) delete w[opts.globalName];
-      if (script.parentNode) script.parentNode.removeChild(script);
       window.clearTimeout(timer);
+      script.onload = null;
+      script.onerror = null;
+      fixed?.handlers.delete(script);
+      if (opts.callbackParam) delete w[id];
+      script.remove();
     };
-
-    const handler = (data: T) => {
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      resolve(data);
+      reject(new Error(message));
+    };
+    const handler: Handler = (data) => {
+      if (settled || document.currentScript !== script) return;
+      settled = true;
+      cleanup();
+      resolve(data as T);
     };
 
     if (opts.callbackParam) {
       w[id] = handler;
-      const sep = opts.url.includes("?") ? "&" : "?";
-      script.src = `${opts.url}${sep}${opts.callbackParam}=${id}`;
+      const url = new URL(opts.url, document.baseURI);
+      url.searchParams.set(opts.callbackParam, id);
+      script.src = url.href;
     } else if (opts.globalName) {
-      w[opts.globalName] = handler;
+      fixed = fixedCallbacks.get(opts.globalName);
+      if (!fixed) {
+        const handlers = new WeakMap<HTMLScriptElement, Handler>();
+        fixed = {
+          handlers,
+          dispatch: (data) => {
+            const executing = document.currentScript;
+            if (executing instanceof HTMLScriptElement) handlers.get(executing)?.(data);
+          },
+        };
+        fixedCallbacks.set(opts.globalName, fixed);
+      }
+      // Keep the dispatcher installed: cleaned-up late scripts become no-ops,
+      // even when the next request is for the SAME fund. No serial timeout queue.
+      w[opts.globalName] = fixed.dispatch;
+      fixed.handlers.set(script, handler);
       script.src = opts.url;
-    } else {
-      reject(new Error("jsonp: must provide callbackParam or globalName"));
-      return;
     }
 
-    script.onerror = () => {
-      cleanup();
-      reject(new Error(`jsonp failed: ${opts.url}`));
-    };
-
-    timer = window.setTimeout(() => {
-      cleanup();
-      reject(new Error(`jsonp timeout: ${opts.url}`));
-    }, opts.timeoutMs ?? 10000);
-
+    script.onerror = () => fail("JSONP 网络加载失败，请检查网络或稍后重试");
+    script.onload = () => fail("JSONP 加载完成但未调用回调，接口可能返回了 HTML 或已失效");
+    timer = window.setTimeout(
+      () => fail("JSONP 请求超时，请稍后重试"),
+      opts.timeoutMs ?? 5000
+    );
     document.head.appendChild(script);
   });
 }

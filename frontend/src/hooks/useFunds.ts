@@ -6,6 +6,7 @@ export function useFunds() {
     queryKey: ["funds"],
     queryFn: getFunds,
     refetchInterval: 30000,
+    staleTime: 15000,
   });
 }
 
@@ -15,6 +16,7 @@ export function useFund(code: string | undefined) {
     queryFn: () => getFund(code!),
     enabled: !!code,
     refetchInterval: 30000,
+    staleTime: 15000,
   });
 }
 
@@ -38,10 +40,12 @@ export function useRemoveFund() {
 }
 
 export function useSearchFunds(q: string) {
+  const query = q.trim();
   return useQuery({
-    queryKey: ["fund-search", q],
-    queryFn: () => searchFunds(q),
-    enabled: q.length >= 2,
+    queryKey: ["fund-search", query],
+    queryFn: () => searchFunds(query),
+    enabled: query.length >= 2,
     staleTime: 60000,
+    retry: false,
   });
 }
