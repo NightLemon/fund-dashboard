@@ -58,6 +58,11 @@ async def get_all_estimations(db: AsyncSession = Depends(get_db)):
             updated_at=est.timestamp,
             is_index_fund=est.is_index_fund,
             tracking_index_name=est.tracking_index_name,
+            method=est.method,
+            input_run_ids=est.input_run_ids,
+            as_of=est.timestamp,
+            coverage_pct=est.disclosed_stock_weight,
+            quality_flags=est.quality_flags,
         ))
     return items
 
@@ -88,6 +93,11 @@ async def get_estimation_detail(code: FundCodePath, db: AsyncSession = Depends(g
         updated_at=est.timestamp,
         is_index_fund=est.is_index_fund,
         tracking_index_name=est.tracking_index_name,
+        method=est.method,
+        input_run_ids=est.input_run_ids,
+        as_of=est.timestamp,
+        coverage_pct=est.disclosed_stock_weight,
+        quality_flags=est.quality_flags,
     )
 
 

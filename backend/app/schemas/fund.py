@@ -27,6 +27,11 @@ class FundWithEstimation(FundInfo):
     updated_at: datetime | None = None
     is_index_fund: bool = False
     tracking_index_name: str | None = None
+    method: str | None = None
+    input_run_ids: list[str] = Field(default_factory=list)
+    as_of: datetime | None = None
+    coverage_pct: float | None = None
+    quality_flags: list[str] = Field(default_factory=list)
 
 
 class StockContribution(BaseModel):
@@ -49,6 +54,11 @@ class FundEstimationDetail(BaseModel):
     updated_at: datetime
     is_index_fund: bool = False
     tracking_index_name: str | None = None
+    method: str | None = None
+    input_run_ids: list[str] = Field(default_factory=list)
+    as_of: datetime | None = None
+    coverage_pct: float | None = None
+    quality_flags: list[str] = Field(default_factory=list)
 
 
 class IntradayPoint(BaseModel):

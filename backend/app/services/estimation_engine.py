@@ -70,6 +70,9 @@ class FundEstimation:
     timestamp: datetime = field(default_factory=lambda: market_now())
     is_index_fund: bool = False
     tracking_index_name: str | None = None
+    method: str = "holdings_model"
+    input_run_ids: list[str] = field(default_factory=list)
+    quality_flags: list[str] = field(default_factory=lambda: ["model_estimate"])
     # Internal source receipts, not part of API serialization. Empty for legacy
     # manually constructed estimates; generated estimates validate them on read.
     _price_inputs: dict[tuple[str, str], datetime] = field(default_factory=dict, repr=False, compare=False)
@@ -203,6 +206,8 @@ class EstimationEngine:
             timestamp=updated_at,
             is_index_fund=True,
             tracking_index_name=index_name,
+            method="tracking_index_model",
+            quality_flags=["model_estimate", "tracking_index_proxy"],
             _price_inputs={("index", secid): updated_at},
         )
 
@@ -291,6 +296,8 @@ class EstimationEngine:
             holdings_quarter=quarter,
             stock_contributions=per_stock,
             timestamp=timestamp,
+            method="holdings_model",
+            quality_flags=["model_estimate", "disclosed_holdings_extrapolation"],
             _price_inputs=price_inputs,
         )
 

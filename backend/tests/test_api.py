@@ -263,9 +263,20 @@ def test_holdings_history_detail_intraday_status_and_estimation_lists(api):
     detail = api.client.get(ROOT + "/estimation/110011")
     assert detail.status_code == 200
     assert detail.json()["stock_contributions"][0]["contribution"] == 0.2
+    assert {key: detail.json()[key] for key in (
+        "method", "input_run_ids", "coverage_pct", "quality_flags",
+    )} == {
+        "method": "holdings_model",
+        "input_run_ids": [],
+        "coverage_pct": 10.0,
+        "quality_flags": ["model_estimate"],
+    }
+    assert detail.json()["as_of"] is not None
     for path in ("/estimation", "/funds"):
         items = api.client.get(ROOT + path).json()
         assert len(items) == 1 and items[0]["estimated_nav"] == 1.02
+        assert items[0]["method"] == "holdings_model"
+        assert items[0]["coverage_pct"] == 10.0
     intraday = api.client.get(ROOT + "/estimation/110011/intraday")
     assert intraday.status_code == 200 and len(intraday.json()) == 1
     assert intraday.json()[0]["estimated_nav"] == 1.01

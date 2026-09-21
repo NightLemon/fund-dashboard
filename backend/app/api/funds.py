@@ -178,6 +178,11 @@ async def list_funds(db: AsyncSession = Depends(get_db)):
             updated_at=est.timestamp if est else None,
             is_index_fund=est.is_index_fund if est else bool(f.tracking_index_secid),
             tracking_index_name=est.tracking_index_name if est else f.tracking_index_name,
+            method=est.method if est else None,
+            input_run_ids=est.input_run_ids if est else [],
+            as_of=est.timestamp if est else None,
+            coverage_pct=est.disclosed_stock_weight if est else None,
+            quality_flags=est.quality_flags if est else [],
         ))
     return items
 

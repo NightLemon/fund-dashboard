@@ -10,6 +10,14 @@ if os.path.isdir("/home/data"):
 
 class Settings(BaseSettings):
     database_url: str = _default_db
+    # SQLite development/tests may bootstrap themselves.  The Compose product
+    # environment disables this and runs Alembic before any service starts.
+    auto_create_schema: bool = True
+    artifact_root: str = "./data/artifacts"
+    celery_broker_url: str = "redis://localhost:6379/0"
+    celery_result_backend: str = "redis://localhost:6379/1"
+    crawler_eager: bool = True
+    crawler_metrics_enabled: bool = True
     price_refresh_interval: int = 30
     snapshot_interval: int = 60
     nav_fetch_hours: list[int] = [18, 20, 22]

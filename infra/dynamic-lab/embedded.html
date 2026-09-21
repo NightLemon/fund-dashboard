@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Embedded target</title></head>
+  <body>
+    <p id="frame-status">Frame loading…</p>
+    <script>
+      window.setTimeout(() => {
+        document.querySelector('#frame-status').outerHTML = '<article data-test="iframe-record"><strong>Iframe record</strong><span data-field="value">42</span></article>';
+      }, 450);
+    </script>
+  </body>
+</html>

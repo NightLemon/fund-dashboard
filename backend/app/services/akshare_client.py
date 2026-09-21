@@ -1,4 +1,3 @@
-import json
 import logging
 import math
 import re
@@ -10,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import akshare as ak
 import requests as _requests
-from bs4 import BeautifulSoup
+from app.crawler.adapters import EastmoneyAdapter, validate_static_fund_records
 
 logger = logging.getLogger(__name__)
 
@@ -75,20 +74,20 @@ def _get_text(url: str, source: str, *, headers: dict | None = None,
         raise DataSourceError(source, str(exc)) from exc
 
 
-def _json_value(text: str, pattern: str, source: str, delimiters: str = ";"):
-    """Decode only a JSON literal in a JS assignment/object; never execute JS."""
-    match = re.search(pattern, text)
-    if not match:
-        raise DataSourceError(source, "missing JSON data")
-    value_text = text[match.end():].lstrip()
+def _shared_fund_rows(source_id: str, text: str, error_source: str):
+    """One pure parser/normalizer for the crawler and legacy dataclass readers."""
     try:
-        value, end = json.JSONDecoder().raw_decode(value_text)
-    except ValueError as exc:
-        raise DataSourceError(source, "invalid JSON data") from exc
-    tail = value_text[end:].lstrip()
-    if tail and tail[0] not in delimiters:
-        raise DataSourceError(source, "unexpected expression after JSON data")
-    return value
+        adapter = EastmoneyAdapter(source_id)
+        parsed = adapter.parse(text.encode("utf-8"))
+        rows = adapter.normalize(parsed)
+        validate_static_fund_records(source_id, rows)
+        # Keep the legacy source ordering while consuming normalized row values.
+        keys = {"fund_catalog": ("code",), "fund_nav": ("date",),
+                "fund_holdings": ("quarter", "stock_code"), "tracking_index": ("tracking_index_name",)}[source_id]
+        order = {tuple(row[key] for key in keys): index for index, row in enumerate(parsed)}
+        return sorted(rows, key=lambda row: order[tuple(row[key] for key in keys)])
+    except (ValueError, TypeError, KeyError, IndexError, OverflowError, OSError) as exc:
+        raise DataSourceError(error_source, str(exc)) from exc
 
 
 def _number(value, *, optional: bool = False) -> float | None:
@@ -103,13 +102,6 @@ def _number(value, *, optional: bool = False) -> float | None:
     if not math.isfinite(number):
         raise ValueError("non-finite number")
     return number
-
-
-def _nav_date(value) -> str:
-    timestamp = _number(value)
-    if timestamp <= 0:
-        raise ValueError("invalid NAV timestamp")
-    return datetime.fromtimestamp(timestamp / 1000, _CHINA_TZ).date().isoformat()
 
 
 def _quote_time(value: str, provider: str, symbol: str) -> datetime:
@@ -240,7 +232,11 @@ class IndexPrice:
 
 
 class AkshareClient:
-    """Bounded direct sources; the unused legacy full-market call uses AkShare."""
+    """Fund payload parsers are shared with crawler adapters.
+
+    Legacy network behavior/dataclasses remain compatible. Sina/Tencent quote
+    parsing and the unused full-market AkShare call are not crawler evidence.
+    """
 
     def fetch_fund_holdings(self, symbol: str, year: str) -> list[HoldingRecord]:
         _fund_code(symbol)
@@ -252,106 +248,17 @@ class AkshareClient:
             params={"type": "jjcc", "code": symbol, "topline": "10000",
                     "year": year, "month": "", "rt": str(time.time())},
         )
-        # AkShare 1.18.53 slices [first brace:-1], leaving a semicolon when the
-        # response has a trailing newline. Decode the content string, not JS.
-        if text.find("{") < 0 or text.rfind("}") <= text.find("{"):
-            raise DataSourceError(source, "invalid holdings wrapper")
-        content = _json_value(text, r'''(?:\bcontent|["']content["'])\s*:\s*''', source, ",}")
-        if not isinstance(content, str):
-            raise DataSourceError(source, "content is not HTML text")
-        soup = BeautifulSoup(content, "html.parser")
-        if not content.strip() or (not soup.find("table") and re.search(
-                r"暂无(?:相关)?数据|没有相关数据", soup.get_text())):
-            return []  # Explicit, successfully decoded no-disclosure response.
-
-        try:
-            quarters = []
-            for heading in soup.find_all("h4"):
-                match = re.search(r"(\d{4})\s*年\s*([1-4])\s*季度", heading.get_text())
-                if match:
-                    quarters.append(((int(match[1]), int(match[2])), heading))
-            if not quarters:
-                raise ValueError("missing quarter headings")
-            (report_year, quarter), heading = max(quarters, key=lambda item: item[0])
-            if report_year != int(year):
-                raise ValueError("unexpected report year")
-            table = heading.find_next(["table", "h4"])
-            if table is None or table.name != "table":
-                raise ValueError("missing latest-quarter table")
-
-            def column_name(cell):
-                compact = re.sub(r"\s+", "", cell.get_text())
-                return re.sub(r"[（(].*?[）)]", "", compact)
-
-            columns = {column_name(cell): i for i, cell in enumerate(table.find_all("th"))}
-            required = {"股票代码", "股票名称", "占净值比例"}
-            if not required.issubset(columns):
-                raise ValueError("missing holdings columns")
-            records = []
-            seen = set()
-            for row in table.find_all("tr"):
-                cells = [cell.get_text("", strip=True) for cell in row.find_all("td", recursive=False)]
-                if not cells:
-                    continue
-                if len(cells) != len(columns):
-                    raise ValueError("invalid holdings row width")
-                code = cells[columns["股票代码"]]
-                name = cells[columns["股票名称"]]
-                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.\-]*", code) or not name or code in seen:
-                    raise ValueError("invalid or duplicate security")
-                weight = _number(cells[columns["占净值比例"]])
-                shares = _number(cells[columns["持股数"]], optional=True) if "持股数" in columns else None
-                value = _number(cells[columns["持仓市值"]], optional=True) if "持仓市值" in columns else None
-                if not 0 <= weight <= 100 or any(n is not None and n < 0 for n in (shares, value)):
-                    raise ValueError("invalid holdings amounts")
-                seen.add(code)
-                records.append(HoldingRecord(
-                    stock_code=code, stock_name=name, weight_pct=weight,
-                    # Preserve upstream units: ten-thousand shares / currency.
-                    shares_held=shares, market_value=value,
-                    quarter=f"{report_year}年{quarter}季度",
-                ))
-            if not records:
-                raise ValueError("empty holdings table without an explicit no-data response")
-            return records
-        except (ValueError, TypeError, KeyError, IndexError) as exc:
-            raise DataSourceError(source, str(exc)) from exc
+        rows = _shared_fund_rows("fund_holdings", text, source)
+        if any(row["quarter"][:4] != year for row in rows):
+            raise DataSourceError(source, "unexpected report year")
+        return [HoldingRecord(**{**row, "quarter": f"{row['quarter'][:4]}年{row['quarter'][-1]}季度"}) for row in rows]
 
     def fetch_fund_nav_history(self, symbol: str) -> list[NAVRecord]:
         _fund_code(symbol)
         source = f"nav/{symbol}"
         text = _get_text(f"https://fund.eastmoney.com/pingzhongdata/{symbol}.js", source)
-        unit = _json_value(text, r"\bData_netWorthTrend\s*=\s*", source)
-        cumulative = _json_value(text, r"\bData_ACWorthTrend\s*=\s*", source)
-        try:
-            if not isinstance(unit, list) or not isinstance(cumulative, list):
-                raise ValueError("invalid NAV arrays")
-            cumulative_by_date = {}
-            for point in cumulative:
-                if not isinstance(point, list) or len(point) != 2:
-                    raise ValueError("invalid cumulative NAV point")
-                date = _nav_date(point[0])
-                value = _number(point[1], optional=True)
-                if date in cumulative_by_date or (value is not None and value <= 0):
-                    raise ValueError("invalid cumulative NAV")
-                cumulative_by_date[date] = value
-            records = []
-            seen = set()
-            for point in unit:
-                if not isinstance(point, dict):
-                    raise ValueError("invalid unit NAV point")
-                date = _nav_date(point["x"])
-                value = _number(point["y"])
-                if date in seen or value <= 0:
-                    raise ValueError("invalid unit NAV")
-                seen.add(date)
-                records.append(NAVRecord(
-                    date=date, unit_nav=value, cumulative_nav=cumulative_by_date.get(date),
-                    daily_change_pct=_number(point.get("equityReturn"), optional=True),
-                ))
-            return sorted(records, key=lambda record: record.date)
-        except (ValueError, TypeError, KeyError, IndexError, OverflowError, OSError) as exc:
-            raise DataSourceError(source, str(exc)) from exc
+        rows = _shared_fund_rows("fund_nav", text, source)
+        return sorted([NAVRecord(**row) for row in rows], key=lambda record: record.date)
 
     def fetch_stock_prices_batch(self, stock_codes: set[str]) -> dict[str, StockPrice]:
         """Sina for SH/SZ, Tencent for missing/error batches and BJ/HK stocks."""
@@ -501,14 +408,10 @@ class AkshareClient:
         _fund_code(symbol)
         source = f"metadata/{symbol}"
         text = _get_text(f"https://fundf10.eastmoney.com/jbgk_{symbol}.html", source)
-        soup = BeautifulSoup(text, "html.parser")
-        label = next((cell for cell in soup.select("th, td")
-                      if cell.get_text(strip=True) == "跟踪标的"), None)
-        if label is None or label.find_next_sibling("td") is None:
-            raise DataSourceError(source, "missing tracking-index metadata")
-        tracking = label.find_next_sibling("td").get_text(strip=True)
-        if tracking in ("", "--", "无跟踪标的", "该基金无跟踪标的"):
+        rows = _shared_fund_rows("tracking_index", text, source)
+        if not rows:
             return None
+        tracking = rows[0]["tracking_index_name"]
         if tracking in INDEX_NAME_TO_SECID:
             return INDEX_NAME_TO_SECID[tracking]
         for name in sorted(INDEX_NAME_TO_SECID, key=len, reverse=True):
@@ -554,25 +457,7 @@ class AkshareClient:
     def fetch_fund_list(self) -> list[FundBasicInfo]:
         source = "fund_catalog"
         text = _get_text("https://fund.eastmoney.com/js/fundcode_search.js", source)
-        data = _json_value(text, r"\bvar\s+[\w$]+\s*=\s*", source)
-        try:
-            if not isinstance(data, list) or not data:
-                raise ValueError("missing fund catalog rows")
-            records = []
-            seen = set()
-            for row in data:
-                if not isinstance(row, list) or len(row) < 4:
-                    raise ValueError("invalid catalog row")
-                _fund_code(row[0])
-                if row[0] in seen or not isinstance(row[2], str) or not row[2].strip():
-                    raise ValueError("invalid or duplicate fund")
-                if row[3] is not None and not isinstance(row[3], str):
-                    raise ValueError("invalid fund type")
-                seen.add(row[0])
-                records.append(FundBasicInfo(row[0], row[2], row[3] or None))
-            return records
-        except (ValueError, TypeError, IndexError) as exc:
-            raise DataSourceError(source, str(exc)) from exc
+        return [FundBasicInfo(**row) for row in _shared_fund_rows("fund_catalog", text, source)]
 
 
 akshare_client = AkshareClient()

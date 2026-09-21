@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.database import init_db, async_session
 from app.models.fund import Fund
-from app.api import funds, estimation, holdings, websocket, portfolio
+from app.api import crawler, funds, estimation, holdings, websocket, portfolio
 from app.services.holdings_service import holdings_service
 from app.services.nav_service import nav_service
 from app.services.estimation_engine import estimation_engine
@@ -86,6 +86,7 @@ app.include_router(estimation.router, prefix="/api/v1")
 app.include_router(holdings.router, prefix="/api/v1")
 app.include_router(websocket.router, prefix="/api/v1")
 app.include_router(portfolio.router, prefix="/api/v1")
+app.include_router(crawler.router)
 
 
 @app.get("/health")

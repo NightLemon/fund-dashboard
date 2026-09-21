@@ -61,6 +61,11 @@ async def broadcast_estimations():
                 "disclosed_stock_weight": est.disclosed_stock_weight,
                 "is_index_fund": est.is_index_fund,
                 "tracking_index_name": est.tracking_index_name,
+                "method": est.method,
+                "input_run_ids": est.input_run_ids,
+                "as_of": est.timestamp.isoformat(),
+                "coverage_pct": est.disclosed_stock_weight,
+                "quality_flags": est.quality_flags,
             }
             for est in estimations.values()
         ],

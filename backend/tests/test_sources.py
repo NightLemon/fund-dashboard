@@ -74,16 +74,19 @@ def holdings_table(quarter=2, code="00700", *, year=2026, weight="9.41%",
     )
 
 
-def holdings_js(html, suffix=";\r\n"):
+def holdings_js(html, suffix=";\r\n", *, fund_code=None):
+    if fund_code is not None:
+        html = f'<a href="https://fund.eastmoney.com/{fund_code}.html">测试基金</a>' + (html or "<div>暂无数据</div>")
     return 'var apidata={content:' + json.dumps(html) + ',arryear:[2026,2025],curyear:2026}' + suffix
 
 
-def nav_js(unit=None, cumulative=None):
+def nav_js(unit=None, cumulative=None, *, fund_code=None):
     if unit is None:
         unit = [{"x": SEPT_9, "y": 4.1192, "equityReturn": -0.63}]
     if cumulative is None:
         cumulative = [[SEPT_9, 5.9092]]
-    return f"var Data_netWorthTrend = {json.dumps(unit)};\nvar Data_ACWorthTrend = {json.dumps(cumulative)};\n"
+    identity = f"var fS_code = {json.dumps(fund_code)};\n" if fund_code is not None else ""
+    return identity + f"var Data_netWorthTrend = {json.dumps(unit)};\nvar Data_ACWorthTrend = {json.dumps(cumulative)};\n"
 
 
 def sina(symbol, price="101", prev="100", *, overrides=None):
@@ -606,3 +609,44 @@ def test_invalid_input_never_reaches_transport(client, http, method, args):
     with pytest.raises(ValueError):
         getattr(client, method)(*args)
     get.assert_not_called()
+
+
+@pytest.mark.parametrize("source_id,method,args,payload", [
+    ("fund_catalog", "fetch_fund_list", (), 'var r = [["000001","PY","基金","混合",""]];'),
+    ("fund_nav", "fetch_fund_nav_history", ("000001",), nav_js()),
+    ("fund_holdings", "fetch_fund_holdings", ("000001", "2026"), holdings_js(holdings_table())),
+    ("tracking_index", "fetch_fund_tracking_index", ("000001",), '<table><th>跟踪标的</th><td>沪深300指数</td></table>'),
+])
+def test_legacy_fund_readers_delegate_to_shared_parse_and_normalize(client, http, monkeypatch, source_id, method, args, payload):
+    from app.crawler.adapters import EastmoneyAdapter
+    events = []
+    parse, normalize = EastmoneyAdapter.parse, EastmoneyAdapter.normalize
+    def record_parse(self, body):
+        events.append(("parse", self.source_id))
+        return parse(self, body)
+    def record_normalize(self, rows):
+        events.append(("normalize", self.source_id))
+        return normalize(self, rows)
+    monkeypatch.setattr(EastmoneyAdapter, "parse", record_parse)
+    monkeypatch.setattr(EastmoneyAdapter, "normalize", record_normalize)
+    http(response(payload))
+    getattr(client, method)(*args)
+    assert events == [("parse", source_id), ("normalize", source_id)]
+
+
+def test_shared_catalog_normalization_preserves_legacy_order(client, http):
+    http(response('var otherName = [["110011","PY","first","混合", ""],["000001","PY","second",null, ""]];'))
+    rows = client.fetch_fund_list()
+    assert [row.code for row in rows] == ["110011", "000001"]
+    assert rows[1].fund_type is None
+
+
+def test_shared_nav_allows_explicit_missing_cumulative_value(client, http):
+    http(response(nav_js(cumulative=[[SEPT_9, "--"]])))
+    assert client.fetch_fund_nav_history("000001")[0].cumulative_nav is None
+
+
+def test_shared_holdings_rejects_a_missing_wrapper(client, http):
+    http(response('content:"";'))
+    with pytest.raises(sources.DataSourceError, match="holdings"):
+        client.fetch_fund_holdings("000001", "2026")

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Crawler Dynamic Lab</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 2rem; max-width: 48rem; }
+      .card { border: 1px solid #ccc; border-radius: .4rem; margin: .75rem 0; padding: .75rem; }
+      iframe { border: 1px solid #aaa; height: 8rem; width: 100%; }
+    </style>
+  </head>
+  <body>
+    <h1>Local crawler dynamic lab</h1>
+    <p id="render-status">JavaScript is preparing the quote card.</p>
+    <section id="render-root" aria-live="polite"></section>
+    <button id="load-more" type="button">Load delayed records</button>
+    <section id="lazy-root" aria-live="polite"></section>
+    <h2>Embedded frame</h2>
+    <iframe title="embedded crawler target" src="/embedded.html"></iframe>
+    <script>
+      const renderRoot = document.querySelector('#render-root');
+      const status = document.querySelector('#render-status');
+      let revision = 1;
+
+      function renderQuote() {
+        const card = document.createElement('article');
+        card.className = 'card';
+        card.id = revision === 1 ? 'quote-card' : 'quote-card-v2';
+        card.dataset.test = 'quote-card';
+        card.innerHTML = `<strong>JS-rendered quote</strong><p data-field="price">123.45</p><p>selector revision ${revision}</p>`;
+        renderRoot.replaceChildren(card);
+        status.textContent = 'Quote card rendered by JavaScript.';
+      }
+
+      window.setTimeout(renderQuote, 600);
+      window.setTimeout(() => { revision = 2; renderQuote(); }, 2600);
+
+      document.querySelector('#load-more').addEventListener('click', () => {
+        const lazyRoot = document.querySelector('#lazy-root');
+        lazyRoot.textContent = 'Loading delayed records…';
+        window.setTimeout(() => {
+          lazyRoot.innerHTML = '<article class="card" data-test="lazy-record">Delayed record A</article><article class="card" data-test="lazy-record">Delayed record B</article>';
+        }, 1200);
+      });
+    </script>
+  </body>
+</html>

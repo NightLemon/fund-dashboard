@@ -15,6 +15,11 @@ dependencies = [
     "pydantic-settings>=2.1.0",
     "websockets>=12.0",
     "httpx>=0.26.0",
+    "alembic>=1.13.0,<2",
+    "asyncpg>=0.29.0,<1",
+    "celery[redis]>=5.4.0,<6",
+    "playwright>=1.60.0,<1.61",
+    "prometheus-client>=0.20.0,<1",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +27,20 @@ dev = [
     "pytest>=7.0",
     "pytest-asyncio>=0.23.0",
     "httpx>=0.26.0",
+]
+dataset = [
+    "pyarrow>=17.0.0,<22",
+]
+observability = [
+    "opentelemetry-api>=1.27.0,<2",
+    "opentelemetry-sdk>=1.27.0,<2",
+    "opentelemetry-exporter-otlp>=1.27.0,<2",
+    "opentelemetry-instrumentation-fastapi>=0.48b0,<1",
+    "opentelemetry-instrumentation-celery>=0.48b0,<1",
+    "opentelemetry-instrumentation-httpx>=0.48b0,<1",
+]
+agent = [
+    "mcp>=1.0.0,<2",
 ]
 
 [build-system]
