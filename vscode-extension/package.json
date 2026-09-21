@@ -21,13 +21,16 @@
         },
         "fundNav.trackedFunds": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": { "type": "string", "pattern": "^[0-9]{6}$", "minLength": 6, "maxLength": 6 },
+          "uniqueItems": true,
           "default": [],
           "description": "状态栏显示的基金代码列表，如 [\"110011\", \"000001\"]"
         },
         "fundNav.refreshIntervalSeconds": {
           "type": "number",
           "default": 30,
+          "minimum": 5,
+          "maximum": 86400,
           "description": "刷新间隔（秒）"
         },
         "fundNav.dashboardUrl": {
@@ -40,6 +43,7 @@
   },
   "scripts": {
     "compile": "tsc -p ./",
+    "test": "npm run compile && node --test tests/apiClient.test.cjs tests/statusBar.test.cjs",
     "watch": "tsc -watch -p ./",
     "package": "vsce package"
   },

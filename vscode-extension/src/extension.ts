@@ -11,9 +11,7 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("fundNav")) {
-        statusBarManager?.stop();
-        statusBarManager = new StatusBarManager(context);
-        statusBarManager.start();
+        statusBarManager?.start();
       }
     })
   );
