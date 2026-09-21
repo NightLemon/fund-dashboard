@@ -3,6 +3,7 @@ import { DATA_SOURCE_LABELS, type FundView } from "../../api/types";
 
 export default function FundDataNotice({ fund, compact = false }: { fund: FundView; compact?: boolean }) {
   const isIndexModel = fund.data_source === "tracking-index";
+  const isHoldingsModel = fund.data_source === "holdings-model";
   const message = fund.data_source === "unavailable"
     ? "净值数据不可用" : "实时估值不可用，当前为已公布净值";
   return (
@@ -26,6 +27,14 @@ export default function FundDataNotice({ fund, compact = false }: { fund: FundVi
         </Typography.Text>
       ) : (
         <Alert type="info" showIcon message="跟踪指数模型估值" description={fund.data_message}
+          style={{ marginBottom: 8 }} />
+      ))}
+      {isHoldingsModel && fund.data_message && (compact ? (
+        <Typography.Text type="secondary" title={fund.data_message} style={{ display: "block", fontSize: 11 }}>
+          公开持仓模型估值，仅供参考
+        </Typography.Text>
+      ) : (
+        <Alert type="info" showIcon message="公开持仓模型估值" description={fund.data_message}
           style={{ marginBottom: 8 }} />
       ))}
       <Typography.Text type="secondary" style={{ display: "block", fontSize: 11 }}>

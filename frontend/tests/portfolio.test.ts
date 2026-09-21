@@ -35,6 +35,21 @@ describe("portfolio valuation", () => {
     expect(result.positions[1].nav_date).toBe("2026-09-09 14:00");
   });
 
+  it("uses a non-degraded holdings-model estimate with its source and timestamp", () => {
+    const result = buildPortfolioView([positions[0]], new Map(), [publishedFund({
+      estimated_nav: 4.2, estimated_change_pct: 1.96,
+      updated_at: "2026-09-21 10:20:02", data_source: "holdings-model", is_degraded: false,
+      data_message: "披露持仓模型估值，仅供参考",
+    })]);
+    expect(result.total_value).toBeCloseTo(420);
+    expect(result.positions[0]).toMatchObject({
+      current_nav: 4.2,
+      nav_source: "holdings-model",
+      nav_date: "2026-09-21 10:20:02",
+      is_estimated: true,
+    });
+  });
+
   it.each([null, 0, -1, NaN, Infinity])("treats invalid NAV %j as missing, not zero value", (nav) => {
     const result = buildPortfolioView([positions[0]], new Map(), [publishedFund({ base_nav: nav })]);
     expect(result.total_value).toBeNull();

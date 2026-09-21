@@ -60,6 +60,32 @@ export function trackingIndexQuote(overrides: Record<string, unknown> = {}) {
   };
 }
 
+export const holdingsMetadata = {
+  ErrCode: 0,
+  Expansion: "2026-06-30",
+  Datas: {
+    fundStocks: [
+      { GPDM: "002821", GPJC: "凯莱英", JZBL: "10", NEWTEXCH: "0" },
+      { GPDM: "688506", GPJC: "百利天恒", JZBL: "15", NEWTEXCH: "1" },
+      { GPDM: "600276", GPJC: "恒瑞医药", JZBL: "20", NEWTEXCH: "1" },
+    ],
+  },
+};
+
+export function holdingsQuote(overrides: Record<string, unknown> = {}) {
+  return {
+    rc: 0,
+    data: {
+      diff: [
+        { f12: "002821", f14: "凯莱英", f2: 102, f18: 100, f3: 2, f124: Date.parse("2026-09-21T02:20:00Z") / 1000 },
+        { f12: "688506", f14: "百利天恒", f2: 101, f18: 100, f3: 1, f124: Date.parse("2026-09-21T02:20:01Z") / 1000 },
+        { f12: "600276", f14: "恒瑞医药", f2: 99.5, f18: 100, f3: -0.5, f124: Date.parse("2026-09-21T02:20:02Z") / 1000 },
+      ],
+      ...overrides,
+    },
+  };
+}
+
 export function estimationPayload(code = "110011") {
   return {
     fundcode: code, name: "易方达中小盘混合", jzrq: "2026-09-08", dwjz: "4.1453",

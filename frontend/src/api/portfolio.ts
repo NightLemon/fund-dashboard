@@ -9,7 +9,7 @@ export function buildPortfolioView(
   const fundMap = new Map(funds.map((fund) => [fund.code, fund]));
   const items: PositionView[] = positions.map((p) => {
     const fund = fundMap.get(p.fund_code);
-    const isEstimated = !!fund && !fund.is_degraded && fund.data_source === "fundgz" &&
+    const isEstimated = !!fund && !fund.is_degraded &&
       parseNav(fund.estimated_nav) !== null && !!fund.updated_at;
     const isPublished = fund?.data_source === "eastmoney-history" || fund?.data_source === "eastmoney-search";
     const nav = isEstimated ? parseNav(fund?.estimated_nav)

@@ -34,6 +34,16 @@ export interface TrackingIndexEstimation {
   metadata_source: "fund-metadata" | "fund-name";
 }
 
+export interface HoldingsEstimation {
+  nav: number;
+  change_pct: number;
+  time: string;
+  holdings_date: string;
+  coverage_pct: number;
+  holdings_count: number;
+  method: "disclosed-weights" | "equal-weight-profile";
+}
+
 export interface FundSuggestItem extends FundSearchResult {
   published_nav: number | null;
   published_date: string | null;
@@ -45,12 +55,25 @@ const ESTIMATION_RETRY_MS = 60_000;
 let retryAt = 0;
 let endpointHealthy = false;
 let probe: { code: string; promise: Promise<unknown> } | null = null;
+let profileQueue: Promise<void> = Promise.resolve();
 
-async function fetchJson(url: string, timeoutMs = 5000): Promise<unknown> {
+interface FundProfileHoldings {
+  holdings: Array<{ code: string; secid: string }>;
+  holdings_date: string;
+  stock_exposure_pct: number;
+}
+
+async function fetchJson(
+  url: string,
+  timeoutMs = 5000,
+  callbackName?: string
+): Promise<unknown> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {
+    const requestUrl = new URL(url, document.baseURI);
+    if (callbackName) requestUrl.searchParams.set("callback", callbackName);
+    const response = await fetch(requestUrl.href, {
       mode: "cors",
       credentials: "omit",
       cache: "no-store",
@@ -58,8 +81,15 @@ async function fetchJson(url: string, timeoutMs = 5000): Promise<unknown> {
       headers: { Accept: "application/json" },
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const text = await response.text();
+    let text = (await response.text()).replace(/^\uFEFF/, "").trim();
     if (!text || text.length > 256_000) throw new Error("响应为空或过大");
+    if (callbackName && !text.startsWith("{")) {
+      const prefix = `${callbackName}(`;
+      if (!text.startsWith(prefix) || !/\);?$/.test(text)) {
+        throw new Error("JSONP 文本响应格式无效");
+      }
+      text = text.slice(prefix.length).replace(/\);?$/, "");
+    }
     return JSON.parse(text) as unknown;
   } catch (error) {
     if (controller.signal.aborted) throw new Error("数据请求超时，请稍后重试");
@@ -67,6 +97,83 @@ async function fetchJson(url: string, timeoutMs = 5000): Promise<unknown> {
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+function fetchFundProfileHoldings(code: string): Promise<FundProfileHoldings> {
+  const task = profileQueue.catch(() => undefined).then(() => new Promise<FundProfileHoldings>((resolve, reject) => {
+    const globals = window as unknown as Record<string, unknown>;
+    const script = document.createElement("script");
+    let settled = false;
+    let timer: number | undefined;
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      script.onload = null;
+      script.onerror = null;
+      script.remove();
+      globals.stockCodesNew = undefined;
+      globals.Data_assetAllocation = undefined;
+    };
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(message));
+    };
+    globals.stockCodesNew = undefined;
+    globals.Data_assetAllocation = undefined;
+    script.src = `https://fund.eastmoney.com/pingzhongdata/${code}.js?v=${Date.now()}`;
+    script.async = true;
+    script.onload = () => {
+      if (settled) return;
+      const codes = globals.stockCodesNew;
+      const allocation = globals.Data_assetAllocation;
+      if (!Array.isArray(codes) || !isRecord(allocation) ||
+          !Array.isArray(allocation.categories) || !Array.isArray(allocation.series)) {
+        fail("基金公开资料缺少持仓或股票仓位");
+        return;
+      }
+      const category = allocation.categories.at(-1);
+      const holdingsDate = parseDate(category);
+      const stockSeries = allocation.series.find(
+        (item: unknown) => isRecord(item) && item.name === "股票占净比" && Array.isArray(item.data)
+      );
+      const exposure = isRecord(stockSeries) && Array.isArray(stockSeries.data)
+        ? parseNumber(stockSeries.data.at(-1)) : null;
+      const holdings = codes.map((value: unknown) => {
+        if (typeof value !== "string" || !/^[01]\.\d{6}$/.test(value)) return null;
+        const [market, stockCode] = value.split(".");
+        return { code: stockCode, secid: `${market}.${stockCode}` };
+      });
+      const age = holdingsDate === null ? NaN
+        : Date.parse(`${chinaToday()}T00:00:00Z`) - Date.parse(`${holdingsDate}T00:00:00Z`);
+      if (holdings.some((item) => item === null) || holdings.length < 3 || holdings.length > 10 ||
+          new Set(holdings.map((item) => item!.code)).size !== holdings.length) {
+        fail("基金公开资料的前十大股票无效");
+        return;
+      }
+      if (holdingsDate === null || !Number.isFinite(age) || age < 0 || age > 186 * 24 * 60 * 60 * 1000) {
+        fail("基金公开持仓日期过旧或无效");
+        return;
+      }
+      if (exposure === null || exposure < 20 || exposure > 100.5) {
+        fail("基金公开资料的股票仓位无效");
+        return;
+      }
+      settled = true;
+      const result = {
+        holdings: holdings as Array<{ code: string; secid: string }>,
+        holdings_date: holdingsDate,
+        stock_exposure_pct: exposure,
+      };
+      cleanup();
+      resolve(result);
+    };
+    script.onerror = () => fail("基金公开资料脚本加载失败");
+    timer = window.setTimeout(() => fail("基金公开资料脚本加载超时"), 5000);
+    document.head.appendChild(script);
+  }));
+  profileQueue = task.then(() => undefined, () => undefined);
+  return task;
 }
 
 async function requestEstimation(code: string): Promise<unknown> {
@@ -219,6 +326,24 @@ function indexMarket(code: string): "0" | "1" {
   return /^(?:399|980|990)/.test(code) ? "0" : "1";
 }
 
+function stockMarket(code: string, market: unknown): "0" | "1" {
+  if (market === "0" || market === 0) return "0";
+  if (market === "1" || market === 1) return "1";
+  if (/^(?:60|68|90)/.test(code)) return "1";
+  if (/^(?:00|30|20)/.test(code)) return "0";
+  throw new Error(`暂不支持持仓证券 ${code} 的交易市场`);
+}
+
+function validateModelBase(published: PublishedNav): void {
+  if (published.date >= chinaToday()) {
+    throw new Error("当日净值已公布，无需继续模型估值");
+  }
+  const baseAge = Date.parse(`${chinaToday()}T00:00:00Z`) - Date.parse(`${published.date}T00:00:00Z`);
+  if (!Number.isFinite(baseAge) || baseAge < 0 || baseAge > 7 * 24 * 60 * 60 * 1000) {
+    throw new Error("已公布净值日期过旧，不能作为当日模型基准");
+  }
+}
+
 function benchmarkExposure(benchmark: unknown, indexName: string): number {
   if (typeof benchmark !== "string") return 100;
   const escaped = indexName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -273,13 +398,7 @@ export async function fetchTrackingIndexEstimation(
   fallbackFundType?: string | null
 ): Promise<TrackingIndexEstimation> {
   requireFundCode(code);
-  if (published.date >= chinaToday()) {
-    throw new Error("当日净值已公布，无需继续模型估值");
-  }
-  const baseAge = Date.parse(`${chinaToday()}T00:00:00Z`) - Date.parse(`${published.date}T00:00:00Z`);
-  if (!Number.isFinite(baseAge) || baseAge < 0 || baseAge > 7 * 24 * 60 * 60 * 1000) {
-    throw new Error("已公布净值日期过旧，不能作为当日模型基准");
-  }
+  validateModelBase(published);
 
   let indexCode = "";
   let indexName = "";
@@ -289,7 +408,9 @@ export async function fetchTrackingIndexEstimation(
   try {
     const metadata = await fetchJson(
       "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNDetailInformation" +
-        `?FCODE=${code}&deviceid=fund-dashboard&plat=Web&product=EFund&version=1`
+        `?FCODE=${code}&deviceid=fund-dashboard&plat=Web&product=EFund&version=1`,
+      5000,
+      "fundDashboardCallback"
     );
     if (!isRecord(metadata)) throw new Error("基金跟踪指数资料不是有效对象");
     if (metadata.ErrCode !== 0 && metadata.ErrCode !== "0") {
@@ -356,5 +477,118 @@ export async function fetchTrackingIndexEstimation(
     index_change_pct: indexChangePct,
     exposure_pct: exposurePct,
     metadata_source: metadataSource,
+  };
+}
+
+/**
+ * Estimate a managed fund from its latest disclosed top holdings. Uncovered
+ * assets contribute zero; the disclosed weights are deliberately not scaled
+ * up to 100%, so the model does not invent exposure that was never disclosed.
+ */
+export async function fetchHoldingsEstimation(
+  code: string,
+  published: PublishedNav
+): Promise<HoldingsEstimation> {
+  requireFundCode(code);
+  validateModelBase(published);
+
+  let holdings: Array<{ code: string; secid: string; weight: number }> = [];
+  let holdingsDate = "";
+  let coveragePct = 0;
+  let method: HoldingsEstimation["method"] = "disclosed-weights";
+  try {
+    const raw = await fetchJson(
+      "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNInverstPosition" +
+        `?FCODE=${code}&deviceid=fund-dashboard&plat=Web&product=EFund&version=1`,
+      5000,
+      "fundDashboardCallback"
+    );
+    if (!isRecord(raw)) throw new Error("基金持仓资料不是有效对象");
+    if (raw.ErrCode !== 0 && raw.ErrCode !== "0") {
+      const status = typeof raw.ErrCode === "string" || typeof raw.ErrCode === "number"
+        ? String(raw.ErrCode) : "missing";
+      throw new Error(`基金持仓资料返回错误状态（${status}）`);
+    }
+    if (!isRecord(raw.Datas) || !Array.isArray(raw.Datas.fundStocks)) {
+      throw new Error("基金持仓资料缺少股票明细");
+    }
+    const date = parseDate(raw.Expansion);
+    if (date === null) throw new Error("基金持仓资料缺少有效披露日期");
+    holdingsDate = date;
+    holdings = raw.Datas.fundStocks.map((item: unknown) => {
+      if (!isRecord(item) || !isFundCode(item.GPDM) ||
+          typeof item.GPJC !== "string" || !item.GPJC.trim()) {
+        throw new Error("基金持仓包含无效证券代码或名称");
+      }
+      const weight = parseNumber(item.JZBL);
+      if (weight === null || weight <= 0 || weight > 20) {
+        throw new Error(`基金持仓 ${item.GPDM} 的净值占比无效`);
+      }
+      return { code: item.GPDM, weight, secid: `${stockMarket(item.GPDM, item.NEWTEXCH)}.${item.GPDM}` };
+    });
+    coveragePct = holdings.reduce((sum, item) => sum + item.weight, 0);
+  } catch {
+    const profile = await fetchFundProfileHoldings(code);
+    holdingsDate = profile.holdings_date;
+    coveragePct = profile.stock_exposure_pct;
+    const equalWeight = coveragePct / profile.holdings.length;
+    holdings = profile.holdings.map((item) => ({ ...item, weight: equalWeight }));
+    method = "equal-weight-profile";
+  }
+  const holdingsAge = Date.parse(`${chinaToday()}T00:00:00Z`) - Date.parse(`${holdingsDate}T00:00:00Z`);
+  if (!Number.isFinite(holdingsAge) || holdingsAge < 0 || holdingsAge > 186 * 24 * 60 * 60 * 1000) {
+    throw new Error("基金披露持仓过旧，不能用于模型估值");
+  }
+  if (holdings.length < 3 || holdings.length > 10 ||
+      new Set(holdings.map((item) => item.code)).size !== holdings.length) {
+    throw new Error("基金披露持仓数量不足或包含重复证券");
+  }
+  if (!Number.isFinite(coveragePct) || coveragePct < 20 || coveragePct > 100.5) {
+    throw new Error("基金持仓覆盖率不足或无效");
+  }
+
+  const quote = await fetchJson(
+    "https://push2.eastmoney.com/api/qt/ulist.np/get" +
+      `?fltt=2&invt=2&fields=f12,f14,f2,f3,f18,f124&secids=${encodeURIComponent(holdings.map((item) => item.secid).join(","))}`
+  );
+  if (!isRecord(quote) || quote.rc !== 0 || !isRecord(quote.data) || !Array.isArray(quote.data.diff)) {
+    throw new Error("持仓股票行情返回无效数据");
+  }
+  const quotes = new Map<string, { change: number; time: string }>();
+  for (const item of quote.data.diff) {
+    if (!isRecord(item) || !isFundCode(item.f12)) continue;
+    const latest = parseNav(item.f2);
+    const previous = parseNav(item.f18);
+    const change = parseNumber(item.f3);
+    const time = quoteTimestamp(item.f124);
+    if (latest === null || previous === null || change === null || time === null) continue;
+    const calculated = (latest / previous - 1) * 100;
+    if (Math.abs(change) > 31 || Math.abs(change - calculated) > 0.05) continue;
+    quotes.set(item.f12, { change, time });
+  }
+  if (quotes.size !== holdings.length || holdings.some((item) => !quotes.has(item.code))) {
+    throw new Error("部分披露持仓缺少有效的当日行情");
+  }
+
+  const changePct = holdings.reduce(
+    (sum, item) => sum + item.weight * quotes.get(item.code)!.change / 100,
+    0
+  );
+  const nav = published.nav * (1 + changePct / 100);
+  const time = holdings.reduce(
+    (latest, item) => quotes.get(item.code)!.time > latest ? quotes.get(item.code)!.time : latest,
+    ""
+  );
+  if (!Number.isFinite(nav) || nav <= 0 || !Number.isFinite(changePct) || !time) {
+    throw new Error("披露持仓模型估值计算失败");
+  }
+  return {
+    nav,
+    change_pct: changePct,
+    time,
+    holdings_date: holdingsDate,
+    coverage_pct: coveragePct,
+    holdings_count: holdings.length,
+    method,
   };
 }

@@ -6,6 +6,7 @@ import {
 } from "../storage/localStorage";
 import {
   fetchFundEstimation,
+  fetchHoldingsEstimation,
   fetchPublishedNav,
   fetchTrackingIndexEstimation,
   searchFundsRemote,
@@ -62,16 +63,51 @@ async function loadQuote(
           `按基准权重 ${model.exposure_pct.toFixed(2)}% 作用于 ${published.date} 已公布净值。` +
           `该结果不是基金公司公布净值，仅供参考${model.metadata_source === "fund-name" ? "；跟踪标的由基金名称识别" : ""}。`,
       };
-    } catch (modelError) {
-      return {
-        ...unavailableEstimate,
-        base_nav: published.nav,
-        base_nav_date: published.date,
-        published_change_pct: published.change_pct,
-        data_source: published.source,
-        data_message: `实时估值不可用：${errorMessage(estimationError)}。` +
-          `跟踪指数模型不可用：${errorMessage(modelError)}。当前显示基金已公布净值，非实时估值。`,
-      };
+    } catch (indexModelError) {
+      const holdingsEligible = Boolean(fundType?.includes("偏股")) ||
+        Boolean(fundType?.includes("股票型") && !fundType.includes("指数"));
+      if (!holdingsEligible) {
+        return {
+          ...unavailableEstimate,
+          base_nav: published.nav,
+          base_nav_date: published.date,
+          published_change_pct: published.change_pct,
+          data_source: published.source,
+          data_message: `实时估值不可用：${errorMessage(estimationError)}。` +
+            `跟踪指数模型不可用：${errorMessage(indexModelError)}。当前显示基金已公布净值，非实时估值。`,
+        };
+      }
+      try {
+        const model = await fetchHoldingsEstimation(code, published);
+        return {
+          base_nav: published.nav,
+          base_nav_date: published.date,
+          published_change_pct: published.change_pct,
+          estimated_nav: model.nav,
+          estimated_change_pct: model.change_pct,
+          updated_at: model.time,
+          data_source: "holdings-model",
+          is_degraded: false,
+          data_message: model.method === "disclosed-weights"
+            ? `持仓模型估值：按 ${model.holdings_date} 披露的前 ${model.holdings_count} 大股票实际权重，` +
+              `覆盖基金净值 ${model.coverage_pct.toFixed(2)}%，未披露资产按 0 涨跌计算，并作用于 ${published.date} 已公布净值。` +
+              "实际持仓可能已变化，该结果不是基金公司公布净值，仅供参考。"
+            : `持仓代理估值：使用 ${model.holdings_date} 公开资料列出的前 ${model.holdings_count} 大股票，` +
+              `以等权代表披露的股票仓位 ${model.coverage_pct.toFixed(2)}%，并作用于 ${published.date} 已公布净值。` +
+              "上游未向浏览器提供实际个股权重，实际持仓也可能已变化；该结果不是基金公司公布净值，仅供参考。",
+        };
+      } catch (holdingsModelError) {
+        return {
+          ...unavailableEstimate,
+          base_nav: published.nav,
+          base_nav_date: published.date,
+          published_change_pct: published.change_pct,
+          data_source: published.source,
+          data_message: `实时估值不可用：${errorMessage(estimationError)}。` +
+            `跟踪指数模型不可用：${errorMessage(indexModelError)}。` +
+            `持仓模型不可用：${errorMessage(holdingsModelError)}。当前显示基金已公布净值，非实时估值。`,
+        };
+      }
     }
   } catch (error) {
     return {

@@ -47,6 +47,26 @@ describe("transparent NAV presentation", () => {
     expect(screen.queryByText(/实时估值不可用/)).toBeNull();
   });
 
+  it("labels disclosed-holdings output and its limitations", () => {
+    const model = publishedFund({
+      code: "003095", name: "中欧医疗健康混合A", fund_type: "混合型-偏股",
+      base_nav: 1.9645, base_nav_date: "2026-09-18", published_change_pct: -0.2,
+      estimated_nav: 1.96941125, estimated_change_pct: 0.25,
+      updated_at: "2026-09-21 10:20:02", data_source: "holdings-model", is_degraded: false,
+      data_message: "按 2026-06-30 披露持仓估算；实际持仓可能已变化，不是基金公司公布净值。",
+    });
+    vi.mocked(useFund).mockReturnValue({ data: model, isLoading: false, error: null } as ReturnType<typeof useFund>);
+    render(<MemoryRouter initialEntries={["/fund/003095"]}>
+      <Routes><Route path="/fund/:code" element={<FundDetail />} /></Routes>
+    </MemoryRouter>);
+    expect(screen.getByText("1.9694")).toBeTruthy();
+    expect(screen.getByText("+0.25%")).toBeTruthy();
+    expect(screen.getByText("公开持仓模型估值")).toBeTruthy();
+    expect(screen.getByText(/实际持仓可能已变化/)).toBeTruthy();
+    expect(screen.getByText(/公开持仓模型估值（非官方净值）/)).toBeTruthy();
+    expect(screen.queryByText(/实时估值不可用，当前为已公布净值/)).toBeNull();
+  });
+
   it("card labels published NAV/date/change/source, not an estimate", () => {
     render(<MemoryRouter><FundCard fund={publishedFund()} /></MemoryRouter>);
     expect(screen.getByText("4.1192")).toBeTruthy();

@@ -13,6 +13,7 @@ export interface Position {
 export type FundDataSource =
   | "fundgz"
   | "tracking-index"
+  | "holdings-model"
   | "eastmoney-history"
   | "eastmoney-search"
   | "unavailable";
@@ -20,6 +21,7 @@ export type FundDataSource =
 export const DATA_SOURCE_LABELS: Record<FundDataSource, string> = {
   fundgz: "天天基金估值（非官方净值）",
   "tracking-index": "跟踪指数模型估值（非官方净值）",
+  "holdings-model": "公开持仓模型估值（非官方净值）",
   "eastmoney-history": "东方财富历史净值（基金已公布）",
   "eastmoney-search": "东方财富基金资料（基金已公布）",
   unavailable: "暂无可用数据",

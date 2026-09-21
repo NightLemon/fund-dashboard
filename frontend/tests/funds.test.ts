@@ -7,7 +7,7 @@ import FundManager from "../src/components/manage/FundManager";
 import { publishedFund } from "./fixtures";
 import {
   estimationPayload, historyPayload, mockNetwork, reply, searchItem,
-  trackingIndexMetadata, trackingIndexQuote,
+  holdingsMetadata, holdingsQuote, trackingIndexMetadata, trackingIndexQuote,
 } from "./network";
 
 beforeEach(() => {
@@ -77,6 +77,7 @@ describe("fund quote integration with mocked JSONP scripts", () => {
     const { getFunds } = await import("../src/api/funds");
     mockNetwork((script) => {
       if (script.src.includes("fundgz")) script.dispatchEvent(new Event("load"));
+      else if (script.src.includes("pingzhongdata")) script.dispatchEvent(new Event("error"));
       else reply(script, { ErrCode: 0, Data: { LSJZList: [
         { FSRQ: "2026-09-18", DWJZ: "1.4235", JZZZL: "1.03" },
       ] } });
@@ -88,6 +89,116 @@ describe("fund quote integration with mocked JSONP scripts", () => {
       estimated_change_pct: 0.475, updated_at: "2026-09-21 10:20:00",
     });
     expect(fund.data_message).toContain("跟踪标的由基金名称识别");
+  });
+
+  it("restores 003095 with a labelled disclosed-holdings model", async () => {
+    vi.setSystemTime(new Date("2026-09-21T02:30:00Z"));
+    localStorage.setItem("fund-dashboard:tracked-funds", JSON.stringify([
+      { code: "003095", name: "中欧医疗健康混合A", fund_type: "混合型-偏股" },
+    ]));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const payload = url.includes("FundMNDetailInformation")
+        ? { Datas: null, ErrCode: 61136403 }
+        : url.includes("FundMNInverstPosition") ? holdingsMetadata : holdingsQuote();
+      return { ok: true, status: 200, text: async () => JSON.stringify(payload) } as Response;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { getFunds } = await import("../src/api/funds");
+    mockNetwork((script) => {
+      if (script.src.includes("fundgz")) script.dispatchEvent(new Event("load"));
+      else if (script.src.includes("pingzhongdata")) script.dispatchEvent(new Event("error"));
+      else reply(script, { ErrCode: 0, Data: { LSJZList: [
+        { FSRQ: "2026-09-18", DWJZ: "1.9645", JZZZL: "-0.20" },
+      ] } });
+    });
+
+    const [fund] = await getFunds();
+    expect(fund).toMatchObject({
+      code: "003095",
+      base_nav: 1.9645,
+      base_nav_date: "2026-09-18",
+      published_change_pct: -0.2,
+      updated_at: "2026-09-21 10:20:02",
+      data_source: "holdings-model",
+      is_degraded: false,
+    });
+    expect(fund.estimated_change_pct).toBeCloseTo(0.25, 9);
+    expect(fund.estimated_nav).toBeCloseTo(1.96941125, 9);
+    expect(fund.data_message).toContain("2026-06-30 披露的前 3 大股票实际权重");
+    expect(fund.data_message).toContain("覆盖基金净值 45.00%");
+    expect(fund.data_message).toContain("未披露资产按 0 涨跌计算");
+    expect(fund.data_message).toContain("不是基金公司公布净值");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get("callback")).toBe("fundDashboardCallback");
+    expect(new URL(String(fetchMock.mock.calls[1][0])).searchParams.get("callback")).toBe("fundDashboardCallback");
+    const quoteUrl = new URL(String(fetchMock.mock.calls[2][0]));
+    expect(quoteUrl.searchParams.get("secids")).toBe("0.002821,1.688506,1.600276");
+  });
+
+  it("uses the public profile equal-weight proxy when browser holdings metadata is blocked", async () => {
+    vi.setSystemTime(new Date("2026-09-21T02:30:00Z"));
+    localStorage.setItem("fund-dashboard:tracked-funds", JSON.stringify([
+      { code: "003095", name: "中欧医疗健康混合A", fund_type: "混合型-偏股" },
+    ]));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const payload = url.includes("FundMNDetailInformation") || url.includes("FundMNInverstPosition")
+        ? { Datas: null, ErrCode: 61136403 } : holdingsQuote();
+      return { ok: true, status: 200, text: async () => JSON.stringify(payload) } as Response;
+    }));
+    const { getFunds } = await import("../src/api/funds");
+    mockNetwork((script) => {
+      if (script.src.includes("fundgz")) script.dispatchEvent(new Event("load"));
+      else if (script.src.includes("pingzhongdata")) {
+        (window as unknown as Record<string, unknown>).stockCodesNew = ["0.002821", "1.688506", "1.600276"];
+        (window as unknown as Record<string, unknown>).Data_assetAllocation = {
+          categories: ["2026-06-30"],
+          series: [{ name: "股票占净比", data: [45] }],
+        };
+        script.dispatchEvent(new Event("load"));
+      } else reply(script, { ErrCode: 0, Data: { LSJZList: [
+        { FSRQ: "2026-09-18", DWJZ: "1.9645", JZZZL: "-0.20" },
+      ] } });
+    });
+
+    const [fund] = await getFunds();
+    expect(fund).toMatchObject({ data_source: "holdings-model", is_degraded: false });
+    expect(fund.estimated_change_pct).toBeCloseTo(0.375, 9);
+    expect(fund.data_message).toContain("以等权代表披露的股票仓位 45.00%");
+    expect(fund.data_message).toContain("未向浏览器提供实际个股权重");
+  });
+
+  it.each([
+    ["stale holdings", { ...holdingsMetadata, Expansion: "2026-01-01" }, holdingsQuote()],
+    ["missing quote", holdingsMetadata, holdingsQuote({ diff: holdingsQuote().data.diff.slice(0, 2) })],
+  ])("does not publish a holdings model with %s", async (_case, metadata, quotes) => {
+    vi.setSystemTime(new Date("2026-09-21T02:30:00Z"));
+    localStorage.setItem("fund-dashboard:tracked-funds", JSON.stringify([
+      { code: "003095", name: "中欧医疗健康混合A", fund_type: "混合型-偏股" },
+    ]));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const payload = url.includes("FundMNDetailInformation")
+        ? { Datas: null, ErrCode: 61136403 }
+        : url.includes("FundMNInverstPosition") ? metadata : quotes;
+      return { ok: true, status: 200, text: async () => JSON.stringify(payload) } as Response;
+    }));
+    const { getFunds } = await import("../src/api/funds");
+    mockNetwork((script) => {
+      if (script.src.includes("fundgz")) script.dispatchEvent(new Event("load"));
+      else if (script.src.includes("pingzhongdata")) script.dispatchEvent(new Event("error"));
+      else reply(script, { ErrCode: 0, Data: { LSJZList: [
+        { FSRQ: "2026-09-18", DWJZ: "1.9645", JZZZL: "-0.20" },
+      ] } });
+    });
+
+    const [fund] = await getFunds();
+    expect(fund).toMatchObject({
+      data_source: "eastmoney-history", is_degraded: true,
+      estimated_nav: null, estimated_change_pct: null, updated_at: null,
+    });
+    expect(fund.data_message).toContain("持仓模型不可用");
   });
 
   it.each([
