@@ -1,25 +1,23 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.common import FundCodePath, require_active_fund
 from app.database import get_db
 from app.models.fund import EstimationSnapshot, Fund
 from app.schemas.fund import (
     FundEstimationDetail,
     FundWithEstimation,
-    HoldingItem,
     IntradayPoint,
-    NAVHistoryItem,
     StockContribution,
     SystemStatus,
 )
 from app.services.estimation_engine import estimation_engine
 from app.services.holdings_service import holdings_service
-from app.services.nav_service import nav_service
 from app.services.price_service import price_service
-from app.utils.market_calendar import is_market_open
+from app.utils.market_calendar import is_market_open, market_now
 
 router = APIRouter(prefix="/estimation", tags=["estimation"])
 
@@ -65,10 +63,8 @@ async def get_all_estimations(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/{code}", response_model=FundEstimationDetail)
-async def get_estimation_detail(code: str, db: AsyncSession = Depends(get_db)):
-    fund = await db.get(Fund, code)
-    if not fund:
-        raise HTTPException(404, f"Fund {code} not found")
+async def get_estimation_detail(code: FundCodePath, db: AsyncSession = Depends(get_db)):
+    fund = await require_active_fund(code, db)
 
     est = estimation_engine.get_estimation(code)
     if not est:
@@ -96,8 +92,9 @@ async def get_estimation_detail(code: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/{code}/intraday", response_model=list[IntradayPoint])
-async def get_intraday(code: str, db: AsyncSession = Depends(get_db)):
-    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+async def get_intraday(code: FundCodePath, db: AsyncSession = Depends(get_db)):
+    await require_active_fund(code, db)
+    today = market_now().replace(hour=0, minute=0, second=0, microsecond=0)
     result = await db.execute(
         select(EstimationSnapshot)
         .where(and_(

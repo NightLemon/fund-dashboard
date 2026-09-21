@@ -1,10 +1,12 @@
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
+from math import isfinite
 
 from app.services.holdings_service import holdings_service, HoldingRecord
 from app.services.nav_service import nav_service
-from app.services.price_service import price_service
+from app.services.price_service import MAX_PRICE_AGE, price_service
+from app.utils.market_calendar import market_now
 
 logger = logging.getLogger(__name__)
 
@@ -27,35 +29,15 @@ def _assumed_stock_allocation(fund_type: str | None) -> float:
     return 85.0
 
 
-# Keyword → (secid, index name) for inferring industry index of active funds.
-# Used to estimate the undisclosed stock portion when we have no holding data for it.
+# Keep only unambiguous existing sector mappings. Conflicting/unverified codes
+# (e.g. technology -> 399806, actually environmental protection), and generic
+# growth/value themes, must use the disclosed-holdings average instead of a guess.
 _INDUSTRY_KEYWORDS: list[tuple[str, str, str]] = [
-    ("医疗", "1.000933", "中证医药"),
-    ("医药", "1.000933", "中证医药"),
-    ("生物", "1.000933", "中证医药"),
-    ("健康", "1.000933", "中证医药"),
     ("白酒", "0.399997", "中证白酒"),
     ("消费", "1.000932", "中证消费"),
     ("食品", "1.000932", "中证消费"),
-    ("新能源", "0.399812", "国证新能源"),
-    ("光伏", "0.931151", "中证光伏"),
-    ("电池", "0.399812", "国证新能源"),
-    ("半导体", "0.931865", "中证半导体"),
-    ("芯片", "0.931865", "中证半导体"),
-    ("科技", "0.399806", "深证科技"),
-    ("互联网", "1.931481", "中证互联网"),
-    ("移动互联", "1.931481", "中证互联网"),
-    ("5G", "0.931079", "中证5G"),
-    ("金融", "0.399986", "中证全指金融"),
-    ("银行", "0.399986", "中证全指金融"),
-    ("军工", "0.399959", "中证军工"),
-    ("国防", "0.399959", "中证军工"),
+    ("银行", "0.399986", "中证银行"),
     ("环保", "0.399806", "中证环保"),
-    ("地产", "1.000952", "中证地产"),
-    # Generic growth/value fallback
-    ("成长", "0.399006", "创业板指"),
-    ("价值", "1.000300", "沪深300"),
-    ("蓝筹", "1.000300", "沪深300"),
 ]
 
 
@@ -85,9 +67,12 @@ class FundEstimation:
     disclosed_stock_weight: float
     holdings_quarter: str
     stock_contributions: list[StockContributionData] = field(default_factory=list)
-    timestamp: datetime = field(default_factory=datetime.now)
+    timestamp: datetime = field(default_factory=lambda: market_now())
     is_index_fund: bool = False
     tracking_index_name: str | None = None
+    # Internal source receipts, not part of API serialization. Empty for legacy
+    # manually constructed estimates; generated estimates validate them on read.
+    _price_inputs: dict[tuple[str, str], datetime] = field(default_factory=dict, repr=False, compare=False)
 
 
 class EstimationEngine:
@@ -99,6 +84,14 @@ class EstimationEngine:
         self._fund_types: dict[str, str] = {}
         # fund_code -> (industry_secid, industry_name) for active funds
         self._industry_indices: dict[str, tuple[str, str]] = {}
+        self._initializing: set[str] = set()
+
+    def begin_initialization(self, fund_code: str):
+        self._initializing.add(fund_code)
+        self._estimations.pop(fund_code, None)
+
+    def end_initialization(self, fund_code: str):
+        self._initializing.discard(fund_code)
 
     def register_index_fund(self, fund_code: str, secid: str, index_name: str):
         self._index_funds[fund_code] = (secid, index_name)
@@ -119,6 +112,8 @@ class EstimationEngine:
         match = _detect_industry_index(fund_name)
         if match:
             self._industry_indices[fund_code] = match
+        else:
+            self._industry_indices.pop(fund_code, None)
 
     def get_needed_index_secids(self) -> list[str]:
         secids = set(secid for secid, _ in self._index_funds.values())
@@ -128,27 +123,41 @@ class EstimationEngine:
     def estimate_all(self) -> dict[str, FundEstimation]:
         unique_stocks = holdings_service.get_unique_stocks()
         stock_changes = price_service.get_stock_changes(unique_stocks)
+        estimations: dict[str, FundEstimation] = {}
 
         for fund_code, holdings in holdings_service.holdings_index.items():
-            quarter = holdings_service.holdings_quarter.get(fund_code, "")
-
+            if fund_code in self._initializing:
+                continue
             if fund_code in self._index_funds:
-                secid, index_name = self._index_funds[fund_code]
-                est = self._estimate_index_fund(fund_code, secid, index_name, quarter)
-            else:
-                est = self._estimate_single(fund_code, holdings, stock_changes, quarter)
+                continue  # Every registered index fund is evaluated below.
+            quarter = holdings_service.holdings_quarter.get(fund_code, "")
+            est = self._estimate_single(fund_code, holdings, stock_changes, quarter)
+            if est is not None:
+                updated_at = {
+                    h.stock_code: price_service.get_stock_updated_at(h.stock_code)
+                    for h in holdings
+                }
+                if all(stamp is not None for stamp in updated_at.values()):
+                    # Recalculation is not a new quote. Use the oldest input's
+                    # receipt time so repeated calculations cannot renew its TTL.
+                    est._price_inputs.update({
+                        ("stock", code): stamp for code, stamp in updated_at.items()
+                        if stamp is not None
+                    })
+                    est.timestamp = min(est._price_inputs.values())
+                    estimations[fund_code] = est
 
-            if est:
-                self._estimations[fund_code] = est
-
-        # Also estimate index funds that may not have holdings loaded
+        # Recompute ALL index funds every round, including those without holdings.
         for fund_code, (secid, index_name) in self._index_funds.items():
-            if fund_code not in self._estimations:
-                quarter = holdings_service.holdings_quarter.get(fund_code, "")
-                est = self._estimate_index_fund(fund_code, secid, index_name, quarter)
-                if est:
-                    self._estimations[fund_code] = est
+            if fund_code in self._initializing:
+                continue
+            quarter = holdings_service.holdings_quarter.get(fund_code, "")
+            est = self._estimate_index_fund(fund_code, secid, index_name, quarter)
+            if est is not None:
+                estimations[fund_code] = est
 
+        # Failed/missing inputs and removed funds must not retain old estimates.
+        self._estimations = estimations
         return self._estimations
 
     def _estimate_index_fund(
@@ -158,12 +167,15 @@ class EstimationEngine:
         index_name: str,
         quarter: str,
     ) -> FundEstimation | None:
+        if not nav_service.can_estimate(fund_code):
+            return None
         base_nav = nav_service.get_previous_nav(fund_code)
-        if base_nav is None or base_nav <= 0:
+        if base_nav is None or not isfinite(base_nav) or base_nav <= 0:
             return None
 
         index_change = price_service.get_index_change(secid)
-        if index_change is None:
+        updated_at = price_service.get_index_updated_at(secid)
+        if index_change is None or not isfinite(index_change) or updated_at is None:
             logger.warning("No index price for %s (secid=%s)", fund_code, secid)
             return None
 
@@ -188,9 +200,10 @@ class EstimationEngine:
                     contribution=round(index_change, 4),
                 )
             ],
-            timestamp=datetime.now(),
+            timestamp=updated_at,
             is_index_fund=True,
             tracking_index_name=index_name,
+            _price_inputs={("index", secid): updated_at},
         )
 
     def _estimate_single(
@@ -200,16 +213,29 @@ class EstimationEngine:
         stock_changes: dict[str, float],
         quarter: str,
     ) -> FundEstimation | None:
+        if not nav_service.can_estimate(fund_code):
+            return None
         base_nav = nav_service.get_previous_nav(fund_code)
-        if base_nav is None or base_nav <= 0:
+        if base_nav is None or not isfinite(base_nav) or base_nav <= 0 or not holdings:
             return None
 
+        if any(not isfinite(h.weight_pct) or h.weight_pct < 0 for h in holdings):
+            return None
         total_stock_weight = sum(h.weight_pct for h in holdings)
+        if not isfinite(total_stock_weight) or total_stock_weight <= 0:
+            return None
         disclosed_contribution = 0.0  # as fraction (e.g. 0.01 = 1%)
         per_stock: list[StockContributionData] = []
 
+        # Any market (including HK) is usable when a quote exists. This is still
+        # a simple daily-return model: QDII FX, market-date differences, and
+        # overseas allocation/derivatives are NOT modeled.
         for h in holdings:
-            change_pct = stock_changes.get(h.stock_code, 0.0)
+            change_pct = stock_changes.get(h.stock_code)
+            if change_pct is None or not isfinite(change_pct):
+                logger.warning("No stock price for %s (stock=%s)", fund_code, h.stock_code)
+                # Do not publish a partial estimate or fabricate zero returns.
+                return None
             contribution = (h.weight_pct / 100.0) * (change_pct / 100.0)
             disclosed_contribution += contribution
             per_stock.append(StockContributionData(
@@ -231,15 +257,23 @@ class EstimationEngine:
         assumed_alloc = _assumed_stock_allocation(fund_type)
         undisclosed_weight = max(0.0, assumed_alloc - total_stock_weight)
         undisclosed_contribution = 0.0
+        timestamp = market_now()
+        price_inputs: dict[tuple[str, str], datetime] = {}
 
         if undisclosed_weight > 0:
             industry = self._industry_indices.get(fund_code)
+            industry_change = None
+            industry_updated_at = None
             if industry:
                 industry_change = price_service.get_index_change(industry[0])
-                if industry_change is not None:
-                    undisclosed_contribution = (undisclosed_weight / 100.0) * (industry_change / 100.0)
-            elif total_stock_weight > 0:
+                industry_updated_at = price_service.get_index_updated_at(industry[0])
+            if industry_change is not None and isfinite(industry_change) and industry_updated_at is not None:
+                undisclosed_contribution = (undisclosed_weight / 100.0) * (industry_change / 100.0)
+                timestamp = industry_updated_at
+                price_inputs[("index", industry[0])] = industry_updated_at
+            else:
                 # Fallback: assume the undisclosed stocks behave like the disclosed average
+                # Also applies when a configured industry index has no fresh quote.
                 avg_change = disclosed_contribution / (total_stock_weight / 100.0)
                 undisclosed_contribution = (undisclosed_weight / 100.0) * avg_change
 
@@ -256,13 +290,36 @@ class EstimationEngine:
             disclosed_stock_weight=round(total_stock_weight, 2),
             holdings_quarter=quarter,
             stock_contributions=per_stock,
-            timestamp=datetime.now(),
+            timestamp=timestamp,
+            _price_inputs=price_inputs,
         )
 
     def get_estimation(self, fund_code: str) -> FundEstimation | None:
-        return self._estimations.get(fund_code)
+        if fund_code in self._initializing or not nav_service.can_estimate(fund_code):
+            self._estimations.pop(fund_code, None)
+            return None
+        est = self._estimations.get(fund_code)
+        if est is None:
+            return None
+        if not timedelta(0) <= market_now() - est.timestamp < MAX_PRICE_AGE:
+            self._estimations.pop(fund_code, None)
+            return None
+        for (source, code), used_at in est._price_inputs.items():
+            current_at = (
+                price_service.get_stock_updated_at(code) if source == "stock"
+                else price_service.get_index_updated_at(code)
+            )
+            if current_at != used_at:
+                # A failed/partial refresh must stop publication even before
+                # the caller reaches its next estimate_all() invocation.
+                self._estimations.pop(fund_code, None)
+                return None
+        return est
 
     def get_all_estimations(self) -> dict[str, FundEstimation]:
+        # Expire on read as well: the scheduler may be paused outside market hours.
+        for fund_code in list(self._estimations):
+            self.get_estimation(fund_code)
         return self._estimations
 
 

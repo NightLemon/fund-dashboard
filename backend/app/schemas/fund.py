@@ -1,10 +1,15 @@
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+FUND_CODE_PATTERN = r"^[0-9]{6}$"
+FundCode = Annotated[str, Field(pattern=FUND_CODE_PATTERN, min_length=6, max_length=6)]
 
 
 class FundCreate(BaseModel):
-    code: str = Field(pattern=r"^\d{6}$")
+    code: FundCode
 
 
 class FundInfo(BaseModel):
@@ -29,7 +34,7 @@ class StockContribution(BaseModel):
     name: str
     weight: float
     change_pct: float
-    contribution: float  # basis points
+    contribution: float  # percentage points
 
 
 class FundEstimationDetail(BaseModel):
@@ -69,8 +74,8 @@ class NAVHistoryItem(BaseModel):
 
 
 class FundSearchResult(BaseModel):
-    code: str
-    name: str
+    code: FundCode
+    name: str = Field(min_length=1)
     fund_type: str | None = None
 
 
@@ -84,14 +89,22 @@ class SystemStatus(BaseModel):
 # ---- Portfolio / Position schemas ----
 
 class PositionCreate(BaseModel):
-    fund_code: str = Field(pattern=r"^\d{6}$")
-    shares: float = Field(gt=0)
-    avg_cost: float = Field(gt=0)
+    fund_code: FundCode
+    shares: float = Field(gt=0, allow_inf_nan=False)
+    avg_cost: float = Field(gt=0, allow_inf_nan=False)
 
 
 class PositionUpdate(BaseModel):
-    shares: float | None = Field(default=None, gt=0)
-    avg_cost: float | None = Field(default=None, gt=0)
+    model_config = ConfigDict(extra="forbid")
+
+    shares: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    avg_cost: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def require_update(self) -> "PositionUpdate":
+        if self.shares is None and self.avg_cost is None:
+            raise ValueError("At least one of shares or avg_cost must be provided and non-null")
+        return self
 
 
 class PositionInfo(BaseModel):

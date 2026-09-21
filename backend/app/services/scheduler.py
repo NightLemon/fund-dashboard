@@ -7,24 +7,28 @@ from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.database import async_session
+from app.api.common import fund_lock
 from app.models.fund import Fund, EstimationSnapshot
 from app.services.estimation_engine import estimation_engine
 from app.services.holdings_service import holdings_service
 from app.services.nav_service import nav_service
 from app.services.price_service import price_service
-from app.utils.market_calendar import is_near_market_hours, is_trading_day
+from app.utils.market_calendar import (
+    is_near_market_hours, is_trading_day, market_now, MARKET_TIMEZONE,
+)
 from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-scheduler = AsyncIOScheduler()
+scheduler = AsyncIOScheduler(timezone=MARKET_TIMEZONE)
 
 
-async def _get_active_fund_codes() -> list[str]:
+async def _get_active_fund_codes(*, code: str | None = None) -> list[str]:
     async with async_session() as db:
-        result = await db.execute(
-            select(Fund.code).where(Fund.is_active == True)
-        )
+        query = select(Fund.code).where(Fund.is_active == True)
+        if code is not None:
+            query = query.where(Fund.code == code)
+        result = await db.execute(query)
         return [r[0] for r in result.all()]
 
 
@@ -32,17 +36,38 @@ async def refresh_prices_job():
     if not is_near_market_hours():
         return
 
+    # Promote yesterday's newly published NAV before today's first quote. Merely
+    # fetching NAV in the evening otherwise leaves the base one day behind.
+    codes = await _get_active_fund_codes()
+    for code in codes:
+        async with fund_lock(code):
+            try:
+                if not await _get_active_fund_codes(code=code):
+                    continue
+                async with async_session() as db:
+                    await nav_service.load_latest_nav([code], db)
+            except Exception:
+                # Estimation validates NAV dates; a DB outage must not prevent
+                # independent quote sources from recovering for other funds.
+                logger.exception("NAV reload failed for %s; continuing with quotes", code)
+
     needed = holdings_service.get_unique_stocks()
     if not needed and not estimation_engine.get_needed_index_secids():
         return
 
     if needed:
-        await price_service.refresh_prices(needed)
+        try:
+            await price_service.refresh_prices(needed)
+        except Exception:
+            logger.exception("Stock refresh failed; continuing with index refresh")
 
     # Also refresh index prices for index/ETF feeder funds
     index_secids = estimation_engine.get_needed_index_secids()
     if index_secids:
-        await price_service.refresh_index_prices(index_secids)
+        try:
+            await price_service.refresh_index_prices(index_secids)
+        except Exception:
+            logger.exception("Index refresh failed; invalidating unavailable estimates")
 
     estimation_engine.estimate_all()
 
@@ -59,7 +84,7 @@ async def save_snapshots_job():
     if not estimations:
         return
 
-    now = datetime.now()
+    now = market_now()
     async with async_session() as db:
         for code, est in estimations.items():
             stmt = sqlite_insert(EstimationSnapshot).values(
@@ -89,8 +114,15 @@ async def fetch_daily_nav_job():
     if not codes:
         return
 
-    async with async_session() as db:
-        await nav_service.fetch_and_store_daily_nav(codes, db)
+    for code in codes:
+        async with fund_lock(code):
+            try:
+                async with async_session() as db:
+                    fund = await db.get(Fund, code)
+                    if fund and fund.is_active:
+                        await nav_service.fetch_and_store_daily_nav([code], db)
+            except Exception:
+                logger.exception("Daily NAV refresh failed for %s; continuing", code)
 
 
 async def check_holdings_job():
@@ -98,17 +130,27 @@ async def check_holdings_job():
     if not codes:
         return
 
-    async with async_session() as db:
-        for code in codes:
-            await holdings_service.refresh_holdings(code, db)
+    for code in codes:
+        async with fund_lock(code):
+            try:
+                async with async_session() as db:
+                    fund = await db.get(Fund, code)
+                    if fund and fund.is_active:
+                        await holdings_service.refresh_holdings(code, db)
+            except Exception:
+                logger.exception("Holdings refresh failed for %s; continuing", code)
 
     # Rebuild unique stocks set after holdings update
-    await price_service.refresh_prices(holdings_service.get_unique_stocks())
+    try:
+        await price_service.refresh_prices(holdings_service.get_unique_stocks())
+    except Exception:
+        logger.exception("Post-holdings quote refresh failed")
+    estimation_engine.estimate_all()
 
 
 async def cleanup_snapshots_job():
     from datetime import timedelta
-    cutoff = datetime.now() - timedelta(days=30)
+    cutoff = market_now() - timedelta(days=30)
     async with async_session() as db:
         await db.execute(
             EstimationSnapshot.__table__.delete().where(
@@ -132,12 +174,12 @@ def start_scheduler():
     )
     scheduler.add_job(
         fetch_daily_nav_job, "cron",
-        hour="18,20,22", minute=5,
+        hour=",".join(map(str, settings.nav_fetch_hours)), minute=5,
         id="fetch_daily_nav",
     )
     scheduler.add_job(
         check_holdings_job, "cron",
-        day_of_week="mon", hour=8,
+        day_of_week=settings.holdings_check_day, hour=8,
         id="check_holdings",
     )
     scheduler.add_job(
