@@ -13,6 +13,7 @@ import {
 } from "./eastmoney";
 import { chinaToday, errorMessage, requireFundCode } from "./validation";
 import type { FundView, FundSearchResult } from "./types";
+import { getSnapshot, isSnapshotDataMode } from "./snapshot";
 
 type Quote = Omit<FundView, "code" | "name" | "fund_type">;
 const inFlight = new Map<string, Promise<Quote>>();
@@ -138,6 +139,7 @@ function getQuote(code: string, fundName?: string | null, fundType?: string | nu
 }
 
 export async function getFunds(): Promise<FundView[]> {
+  if (isSnapshotDataMode()) return (await getSnapshot()).funds;
   return Promise.all(getTrackedFunds().map(async (fund) => ({
     ...fund,
     ...await getQuote(fund.code, fund.name, fund.fund_type),
@@ -146,6 +148,9 @@ export async function getFunds(): Promise<FundView[]> {
 
 export async function getFund(code: string): Promise<FundView | null> {
   requireFundCode(code);
+  if (isSnapshotDataMode()) {
+    return (await getSnapshot()).funds.find((fund) => fund.code === code) ?? null;
+  }
   let fund = getTrackedFunds().find((item) => item.code === code);
   if (!fund) {
     const hit = (await searchFundsRemote(code)).find((item) => item.code === code);
@@ -156,6 +161,7 @@ export async function getFund(code: string): Promise<FundView | null> {
 }
 
 export async function addFund(code: string): Promise<void> {
+  if (isSnapshotDataMode()) throw new Error("版本化只读快照模式下不能添加基金");
   requireFundCode(code);
   const hit = (await searchFundsRemote(code)).find((item) => item.code === code);
   if (!hit) throw new Error(`未找到代码为 ${code} 的基金，未添加`);
@@ -163,9 +169,17 @@ export async function addFund(code: string): Promise<void> {
 }
 
 export async function removeFund(code: string): Promise<void> {
+  if (isSnapshotDataMode()) throw new Error("版本化只读快照模式下不能移除基金");
   removeTrackedFund(code);
 }
 
 export async function searchFunds(q: string): Promise<FundSearchResult[]> {
+  if (isSnapshotDataMode()) {
+    const query = q.trim().toLowerCase();
+    if (!query) return [];
+    return (await getSnapshot()).funds
+      .filter((fund) => fund.code.includes(query) || fund.name.toLowerCase().includes(query))
+      .map(({ code, name, fund_type }) => ({ code, name, fund_type }));
+  }
   return searchFundsRemote(q);
 }

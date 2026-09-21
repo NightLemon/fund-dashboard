@@ -14,6 +14,7 @@ import { ArrowLeftOutlined } from "@ant-design/icons";
 import { useFund } from "../../hooks/useFunds";
 import { usePortfolio } from "../../hooks/usePortfolio";
 import { DATA_SOURCE_LABELS } from "../../api/types";
+import { isSnapshotDataMode } from "../../api/snapshot";
 import FundDataNotice from "../common/FundDataNotice";
 
 const { Title, Text } = Typography;
@@ -23,7 +24,9 @@ export default function FundDetail() {
   const navigate = useNavigate();
   const { data: fund, isLoading, error } = useFund(code);
   const { data: portfolio } = usePortfolio();
-  const position = portfolio?.positions.find((p) => p.fund_code === code);
+  const position = isSnapshotDataMode()
+    ? undefined
+    : portfolio?.positions.find((p) => p.fund_code === code);
 
   if (isLoading) {
     return <Spin size="large" style={{ display: "block", margin: "100px auto" }} />;

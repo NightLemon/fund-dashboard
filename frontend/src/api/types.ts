@@ -40,6 +40,20 @@ export interface FundView {
   data_source: FundDataSource;
   is_degraded: boolean;
   data_message: string | null;
+  /** Present only for versioned, read-only snapshot datasets. */
+  as_of?: string | null;
+  quality_flags?: string[];
+  provenance?: FundProvenance;
+}
+
+export interface FundProvenance {
+  run_ids: string[];
+}
+
+export interface SnapshotMetadata {
+  dataset_version: string;
+  generated_at: string;
+  source?: "fund-intelligence-lab";
 }
 
 export interface PositionView {
